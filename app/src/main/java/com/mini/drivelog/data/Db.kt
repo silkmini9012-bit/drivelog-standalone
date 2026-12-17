@@ -1,0 +1,301 @@
+package com.mini.drivelog.data
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+
+data class Drive(
+    val id: Long,
+    val startAt: Long,
+    val endAt: Long?,
+    val startOdometerKm: Double,
+    val endOdometerKm: Double?,
+    val distanceKm: Double?,
+    val startLat: Double?,
+    val startLng: Double?,
+    val endLat: Double?,
+    val endLng: Double?,
+    val maxSpeedKmh: Double,
+    val startBattery: Int,
+    val endBattery: Int?,
+    val energyKwhEst: Double?
+)
+
+data class Charge(
+    val id: Long,
+    val startAt: Long,
+    val endAt: Long?,
+    val energyAddedKwh: Double,
+    val startBattery: Int,
+    val endBattery: Int?,
+    val lat: Double?,
+    val lng: Double?
+)
+
+data class Position(
+    val timestampMs: Long,
+    val lat: Double,
+    val lng: Double,
+    val speedKmh: Double
+)
+
+/**
+ * 주행/충전 기록 로컬 DB (SQLiteOpenHelper).
+ * Room/KSP 의존성을 피하려고 순수 SQLite로 구현했다.
+ */
+class DriveDb(context: Context) :
+    SQLiteOpenHelper(context.applicationContext, "drivelog.db", null, 1) {
+
+    override fun onCreate(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE drives (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                start_at INTEGER NOT NULL,
+                end_at INTEGER,
+                start_odometer_km REAL NOT NULL,
+                end_odometer_km REAL,
+                distance_km REAL,
+                start_lat REAL,
+                start_lng REAL,
+                end_lat REAL,
+                end_lng REAL,
+                max_speed_kmh REAL NOT NULL DEFAULT 0,
+                start_battery INTEGER NOT NULL DEFAULT -1,
+                end_battery INTEGER,
+                energy_kwh_est REAL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE charges (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                start_at INTEGER NOT NULL,
+                end_at INTEGER,
+                energy_added_kwh REAL NOT NULL DEFAULT 0,
+                start_battery INTEGER NOT NULL DEFAULT -1,
+                end_battery INTEGER,
+                lat REAL,
+                lng REAL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE positions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                drive_id INTEGER NOT NULL,
+                ts INTEGER NOT NULL,
+                lat REAL NOT NULL,
+                lng REAL NOT NULL,
+                speed_kmh REAL NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+        db.execSQL("CREATE INDEX idx_positions_drive ON positions(drive_id, ts)")
+        db.execSQL("CREATE INDEX idx_drives_start ON drives(start_at DESC)")
+        db.execSQL("CREATE INDEX idx_charges_start ON charges(start_at DESC)")
+    }
+
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        // v1이 최초 버전이라 아직 마이그레이션 없음
+    }
+
+    // ---------------- 주행 ----------------
+
+    fun startDrive(s: VehicleSnapshot): Long {
+        val values = ContentValues().apply {
+            put("start_at", System.currentTimeMillis())
+            put("start_odometer_km", s.odometerKm)
+            s.latitude?.let { put("start_lat", it) }
+            s.longitude?.let { put("start_lng", it) }
+            put("max_speed_kmh", s.speedKmh)
+            put("start_battery", s.batteryLevel)
+        }
+        return writableDatabase.insert("drives", null, values)
+    }
+
+    fun updateDriveProgress(driveId: Long, s: VehicleSnapshot) {
+        val db = writableDatabase
+        db.execSQL(
+            "UPDATE drives SET max_speed_kmh = MAX(max_speed_kmh, ?) WHERE id = ?",
+            arrayOf(s.speedKmh, driveId)
+        )
+    }
+
+    fun finishDrive(driveId: Long, s: VehicleSnapshot, batteryCapacityKwh: Double) {
+        val drive = getDrive(driveId) ?: return
+        val distance = if (s.odometerKm >= 0 && drive.startOdometerKm >= 0) {
+            (s.odometerKm - drive.startOdometerKm).coerceAtLeast(0.0)
+        } else null
+        val energy = if (drive.startBattery >= 0 && s.batteryLevel >= 0) {
+            ((drive.startBattery - s.batteryLevel).coerceAtLeast(0) / 100.0) * batteryCapacityKwh
+        } else null
+        val values = ContentValues().apply {
+            put("end_at", System.currentTimeMillis())
+            if (s.odometerKm >= 0) put("end_odometer_km", s.odometerKm)
+            distance?.let { put("distance_km", it) }
+            s.latitude?.let { put("end_lat", it) }
+            s.longitude?.let { put("end_lng", it) }
+            if (s.batteryLevel >= 0) put("end_battery", s.batteryLevel)
+            energy?.let { put("energy_kwh_est", it) }
+        }
+        writableDatabase.update("drives", values, "id = ?", arrayOf(driveId.toString()))
+    }
+
+    fun getDrive(id: Long): Drive? {
+        readableDatabase.query("drives", null, "id = ?", arrayOf(id.toString()), null, null, null)
+            .use { c -> return if (c.moveToFirst()) c.toDrive() else null }
+    }
+
+    fun listDrives(limit: Int = 500): List<Drive> {
+        val result = mutableListOf<Drive>()
+        readableDatabase.query(
+            "drives", null, "end_at IS NOT NULL", null, null, null,
+            "start_at DESC", limit.toString()
+        ).use { c -> while (c.moveToNext()) result += c.toDrive() }
+        return result
+    }
+
+    // ---------------- 충전 ----------------
+
+    fun startCharge(s: VehicleSnapshot): Long {
+        val values = ContentValues().apply {
+            put("start_at", System.currentTimeMillis())
+            put("energy_added_kwh", s.chargeEnergyAddedKwh)
+            put("start_battery", s.batteryLevel)
+            s.latitude?.let { put("lat", it) }
+            s.longitude?.let { put("lng", it) }
+        }
+        return writableDatabase.insert("charges", null, values)
+    }
+
+    fun updateChargeProgress(chargeId: Long, s: VehicleSnapshot) {
+        val values = ContentValues().apply {
+            put("energy_added_kwh", s.chargeEnergyAddedKwh)
+            if (s.batteryLevel >= 0) put("end_battery", s.batteryLevel)
+        }
+        writableDatabase.update("charges", values, "id = ?", arrayOf(chargeId.toString()))
+    }
+
+    fun finishCharge(chargeId: Long, s: VehicleSnapshot) {
+        val values = ContentValues().apply {
+            put("end_at", System.currentTimeMillis())
+            put("energy_added_kwh", s.chargeEnergyAddedKwh)
+            if (s.batteryLevel >= 0) put("end_battery", s.batteryLevel)
+        }
+        writableDatabase.update("charges", values, "id = ?", arrayOf(chargeId.toString()))
+    }
+
+    fun listCharges(limit: Int = 500): List<Charge> {
+        val result = mutableListOf<Charge>()
+        readableDatabase.query(
+            "charges", null, "end_at IS NOT NULL", null, null, null,
+            "start_at DESC", limit.toString()
+        ).use { c -> while (c.moveToNext()) result += c.toCharge() }
+        return result
+    }
+
+    // ---------------- 위치 ----------------
+
+    fun addPosition(driveId: Long, s: VehicleSnapshot) {
+        val lat = s.latitude ?: return
+        val lng = s.longitude ?: return
+        val values = ContentValues().apply {
+            put("drive_id", driveId)
+            put("ts", System.currentTimeMillis())
+            put("lat", lat)
+            put("lng", lng)
+            put("speed_kmh", s.speedKmh)
+        }
+        writableDatabase.insert("positions", null, values)
+    }
+
+    fun positionsForDrive(driveId: Long): List<Position> {
+        val result = mutableListOf<Position>()
+        readableDatabase.query(
+            "positions", arrayOf("ts", "lat", "lng", "speed_kmh"),
+            "drive_id = ?", arrayOf(driveId.toString()), null, null, "ts ASC"
+        ).use { c ->
+            while (c.moveToNext()) {
+                result += Position(
+                    timestampMs = c.getLong(0),
+                    lat = c.getDouble(1),
+                    lng = c.getDouble(2),
+                    speedKmh = c.getDouble(3)
+                )
+            }
+        }
+        return result
+    }
+
+    // ---------------- 커서 변환 ----------------
+
+    private fun android.database.Cursor.toDrive(): Drive {
+        fun nullableDouble(col: String): Double? {
+            val i = getColumnIndexOrThrow(col)
+            return if (isNull(i)) null else getDouble(i)
+        }
+        fun nullableLong(col: String): Long? {
+            val i = getColumnIndexOrThrow(col)
+            return if (isNull(i)) null else getLong(i)
+        }
+        fun nullableInt(col: String): Int? {
+            val i = getColumnIndexOrThrow(col)
+            return if (isNull(i)) null else getInt(i)
+        }
+        return Drive(
+            id = getLong(getColumnIndexOrThrow("id")),
+            startAt = getLong(getColumnIndexOrThrow("start_at")),
+            endAt = nullableLong("end_at"),
+            startOdometerKm = getDouble(getColumnIndexOrThrow("start_odometer_km")),
+            endOdometerKm = nullableDouble("end_odometer_km"),
+            distanceKm = nullableDouble("distance_km"),
+            startLat = nullableDouble("start_lat"),
+            startLng = nullableDouble("start_lng"),
+            endLat = nullableDouble("end_lat"),
+            endLng = nullableDouble("end_lng"),
+            maxSpeedKmh = getDouble(getColumnIndexOrThrow("max_speed_kmh")),
+            startBattery = getInt(getColumnIndexOrThrow("start_battery")),
+            endBattery = nullableInt("end_battery"),
+            energyKwhEst = nullableDouble("energy_kwh_est")
+        )
+    }
+
+    private fun android.database.Cursor.toCharge(): Charge {
+        fun nullableDouble(col: String): Double? {
+            val i = getColumnIndexOrThrow(col)
+            return if (isNull(i)) null else getDouble(i)
+        }
+        fun nullableLong(col: String): Long? {
+            val i = getColumnIndexOrThrow(col)
+            return if (isNull(i)) null else getLong(i)
+        }
+        fun nullableInt(col: String): Int? {
+            val i = getColumnIndexOrThrow(col)
+            return if (isNull(i)) null else getInt(i)
+        }
+        return Charge(
+            id = getLong(getColumnIndexOrThrow("id")),
+            startAt = getLong(getColumnIndexOrThrow("start_at")),
+            endAt = nullableLong("end_at"),
+            energyAddedKwh = getDouble(getColumnIndexOrThrow("energy_added_kwh")),
+            startBattery = getInt(getColumnIndexOrThrow("start_battery")),
+            endBattery = nullableInt("end_battery"),
+            lat = nullableDouble("lat"),
+            lng = nullableDouble("lng")
+        )
+    }
+
+    companion object {
+        @Volatile
+        private var instance: DriveDb? = null
+
+        fun get(context: Context): DriveDb =
+            instance ?: synchronized(this) {
+                instance ?: DriveDb(context).also { instance = it }
+            }
+    }
+}

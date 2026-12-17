@@ -1,0 +1,264 @@
+package com.mini.drivelog.data
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.FormBody
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/** Tesla API 호출 실패. code=0이면 네트워크 오류. */
+class TeslaApiException(val code: Int, message: String) : Exception(message) {
+    val isVehicleAsleep: Boolean get() = code == 408
+    val isUnauthorized: Boolean get() = code == 401
+}
+
+data class VehicleInfo(
+    val vin: String,
+    val displayName: String,
+    val state: String
+)
+
+/** vehicle_data 응답에서 뽑은 핵심 값. 단위는 km, km/h로 변환 완료. */
+data class VehicleSnapshot(
+    val timestampMs: Long,
+    val shiftState: String?,          // D / R / N / P / null
+    val speedKmh: Double,
+    val latitude: Double?,
+    val longitude: Double?,
+    val heading: Double?,
+    val batteryLevel: Int,
+    val chargingState: String?,       // Charging / Complete / Disconnected / Stopped / NoPower
+    val chargeEnergyAddedKwh: Double,
+    val odometerKm: Double,
+    val vehicleName: String?
+)
+
+/**
+ * Tesla Fleet API 클라이언트 (OkHttp + org.json).
+ * 지역: 북미/아시아태평양(한국 포함) fleet-api.prd.na.vn.cloud.tesla.com
+ */
+object TeslaApi {
+    const val FLEET_BASE = "https://fleet-api.prd.na.vn.cloud.tesla.com"
+    const val AUTH_BASE = "https://fleet-auth.prd.vn.cloud.tesla.com"
+    const val SCOPES = "openid offline_access vehicle_device_data vehicle_location"
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
+
+    // ------------------------------------------------------------------
+    // 토큰
+    // ------------------------------------------------------------------
+
+    /** 파트너 토큰(client_credentials). 파트너 등록에만 쓴다. */
+    suspend fun partnerToken(clientId: String, clientSecret: String): String {
+        val body = FormBody.Builder()
+            .add("grant_type", "client_credentials")
+            .add("client_id", clientId)
+            .add("client_secret", clientSecret)
+            .add("scope", "openid vehicle_device_data vehicle_location")
+            .add("audience", FLEET_BASE)
+            .build()
+        val json = postForm("$AUTH_BASE/oauth2/v3/token", body, bearer = null)
+        return json.optString("access_token").ifEmpty {
+            throw TeslaApiException(0, "파트너 토큰 응답에 access_token이 없습니다: $json")
+        }
+    }
+
+    /** 파트너 계정 등록. Tesla가 도메인의 공개키를 가져가 검증한다. */
+    suspend fun registerPartner(partnerToken: String, domain: String): JSONObject {
+        val payload = JSONObject().put("domain", domain).toString()
+        val request = Request.Builder()
+            .url("$FLEET_BASE/api/1/partner_accounts")
+            .header("Authorization", "Bearer $partnerToken")
+            .post(payload.toRequestBody("application/json".toMediaType()))
+            .build()
+        return executeJson(request)
+    }
+
+    /** OAuth authorization code → 토큰 교환. 결과를 Prefs에 저장한다. */
+    suspend fun exchangeCode(code: String, redirectUri: String) {
+        val body = FormBody.Builder()
+            .add("grant_type", "authorization_code")
+            .add("client_id", Prefs.clientId)
+            .add("client_secret", Prefs.clientSecret)
+            .add("code", code)
+            .add("redirect_uri", redirectUri)
+            .add("audience", FLEET_BASE)
+            .build()
+        val json = postForm("$AUTH_BASE/oauth2/v3/token", body, bearer = null)
+        saveTokens(json)
+    }
+
+    /** refresh token으로 access token 갱신. */
+    suspend fun refreshTokens() {
+        val refresh = Prefs.refreshToken
+        if (refresh.isEmpty()) throw TeslaApiException(401, "refresh token이 없습니다. 다시 로그인하세요.")
+        val body = FormBody.Builder()
+            .add("grant_type", "refresh_token")
+            .add("client_id", Prefs.clientId)
+            .add("client_secret", Prefs.clientSecret)
+            .add("refresh_token", refresh)
+            .build()
+        val json = postForm("$AUTH_BASE/oauth2/v3/token", body, bearer = null)
+        saveTokens(json)
+    }
+
+    private fun saveTokens(json: JSONObject) {
+        val access = json.optString("access_token")
+        if (access.isEmpty()) throw TeslaApiException(0, "토큰 응답이 비어 있습니다: $json")
+        Prefs.accessToken = access
+        val refresh = json.optString("refresh_token")
+        if (refresh.isNotEmpty()) Prefs.refreshToken = refresh
+        val expiresInSec = json.optLong("expires_in", 8 * 60 * 60L)
+        Prefs.tokenExpiresAt = System.currentTimeMillis() + expiresInSec * 1000L
+    }
+
+    /** 만료 5분 전이면 미리 갱신한 access token을 반환한다. */
+    suspend fun validAccessToken(): String {
+        val now = System.currentTimeMillis()
+        if (Prefs.accessToken.isEmpty() || now > Prefs.tokenExpiresAt - 5 * 60 * 1000L) {
+            refreshTokens()
+        }
+        return Prefs.accessToken
+    }
+
+    // ------------------------------------------------------------------
+    // 차량
+    // ------------------------------------------------------------------
+
+    suspend fun listVehicles(): List<VehicleInfo> {
+        val json = getJson("$FLEET_BASE/api/1/vehicles")
+        val arr = json.optJSONArray("response") ?: return emptyList()
+        val result = mutableListOf<VehicleInfo>()
+        for (i in 0 until arr.length()) {
+            val v = arr.optJSONObject(i) ?: continue
+            result += VehicleInfo(
+                vin = v.optString("vin"),
+                displayName = v.optString("display_name").ifEmpty { v.optString("vin") },
+                state = v.optString("state")
+            )
+        }
+        return result
+    }
+
+    /**
+     * 차량 데이터 조회. 차를 깨우지 않는다(wake_up 호출 없음).
+     * 차가 자고 있으면 408 TeslaApiException이 던져진다.
+     */
+    suspend fun vehicleData(vin: String): VehicleSnapshot {
+        val url = "$FLEET_BASE/api/1/vehicles/$vin/vehicle_data" +
+            "?endpoints=drive_state;charge_state;vehicle_state;location_data"
+        val json = getJson(url)
+        val r = json.optJSONObject("response")
+            ?: throw TeslaApiException(0, "vehicle_data 응답이 비어 있습니다.")
+        val drive = r.optJSONObject("drive_state") ?: JSONObject()
+        val charge = r.optJSONObject("charge_state") ?: JSONObject()
+        val vehicle = r.optJSONObject("vehicle_state") ?: JSONObject()
+
+        val speedMph = if (drive.isNull("speed")) 0.0 else drive.optDouble("speed", 0.0)
+        val odometerMiles = vehicle.optDouble("odometer", -1.0)
+        return VehicleSnapshot(
+            timestampMs = drive.optLong("timestamp", System.currentTimeMillis()),
+            shiftState = if (drive.isNull("shift_state")) null else drive.optString("shift_state").ifEmpty { null },
+            speedKmh = speedMph * 1.609344,
+            latitude = if (drive.isNull("latitude")) null else drive.optDouble("latitude"),
+            longitude = if (drive.isNull("longitude")) null else drive.optDouble("longitude"),
+            heading = if (drive.isNull("heading")) null else drive.optDouble("heading"),
+            batteryLevel = charge.optInt("battery_level", -1),
+            chargingState = if (charge.isNull("charging_state")) null
+                else charge.optString("charging_state").ifEmpty { null },
+            chargeEnergyAddedKwh = charge.optDouble("charge_energy_added", 0.0),
+            odometerKm = if (odometerMiles < 0) -1.0 else odometerMiles * 1.609344,
+            vehicleName = vehicle.optString("vehicle_name").ifEmpty { null }
+        )
+    }
+
+    /** 도메인에 공개키가 제대로 올라갔는지 확인용 단순 GET. */
+    suspend fun fetchText(url: String): String = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(url).get().build()
+        try {
+            client.newCall(request).execute().use { resp ->
+                val text = resp.body?.string() ?: ""
+                if (!resp.isSuccessful) {
+                    throw TeslaApiException(resp.code, "HTTP ${resp.code}: ${text.take(200)}")
+                }
+                text
+            }
+        } catch (e: IOException) {
+            throw TeslaApiException(0, "네트워크 오류: ${e.message}")
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 내부 헬퍼
+    // ------------------------------------------------------------------
+
+    private suspend fun getJson(url: String): JSONObject {
+        val token = validAccessToken()
+        val request = Request.Builder()
+            .url(url)
+            .header("Authorization", "Bearer $token")
+            .get()
+            .build()
+        return try {
+            executeJson(request)
+        } catch (e: TeslaApiException) {
+            if (e.isUnauthorized) {
+                // 토큰이 서버 쪽에서 무효화된 경우 한 번만 갱신 후 재시도
+                refreshTokens()
+                val retry = Request.Builder()
+                    .url(url)
+                    .header("Authorization", "Bearer ${Prefs.accessToken}")
+                    .get()
+                    .build()
+                executeJson(retry)
+            } else throw e
+        }
+    }
+
+    private suspend fun postForm(url: String, body: FormBody, bearer: String?): JSONObject {
+        val builder = Request.Builder().url(url).post(body)
+        if (bearer != null) builder.header("Authorization", "Bearer $bearer")
+        return executeJson(builder.build())
+    }
+
+    private suspend fun executeJson(request: Request): JSONObject = withContext(Dispatchers.IO) {
+        try {
+            client.newCall(request).execute().use { resp ->
+                val text = resp.body?.string() ?: ""
+                if (!resp.isSuccessful) {
+                    throw TeslaApiException(resp.code, friendlyError(resp.code, text))
+                }
+                if (text.isBlank()) JSONObject() else JSONObject(text)
+            }
+        } catch (e: IOException) {
+            throw TeslaApiException(0, "네트워크 오류: ${e.message}")
+        }
+    }
+
+    private fun friendlyError(code: Int, body: String): String {
+        val detail = runCatching {
+            val j = JSONObject(body)
+            j.optString("error_description")
+                .ifEmpty { j.optString("error") }
+                .ifEmpty { j.optString("message") }
+        }.getOrNull().orEmpty()
+        val base = when (code) {
+            400 -> "요청이 잘못됐습니다(400). 입력값을 확인하세요."
+            401 -> "인증 실패(401). Client ID/Secret 또는 토큰을 확인하세요."
+            403 -> "권한 없음(403). 개발자 앱 승인/스코프를 확인하세요."
+            404 -> "찾을 수 없음(404). 도메인/차량 정보를 확인하세요."
+            408 -> "차량이 수면/오프라인 상태입니다(408)."
+            429 -> "요청 한도 초과(429). 잠시 후 다시 시도하세요."
+            else -> "서버 오류($code)."
+        }
+        return if (detail.isNotEmpty()) "$base\n$detail" else base
+    }
+}

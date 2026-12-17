@@ -1,0 +1,613 @@
+package com.mini.drivelog.ui
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.BatteryChargingFull
+import androidx.compose.material.icons.filled.Dashboard
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material.icons.filled.EvStation
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import com.mini.drivelog.data.Charge
+import com.mini.drivelog.data.Drive
+import com.mini.drivelog.data.DriveDb
+import com.mini.drivelog.data.Prefs
+import com.mini.drivelog.service.PollService
+import kotlinx.coroutines.delay
+import org.osmdroid.tileprovider.tilesource.TileSourceFactory
+import org.osmdroid.util.BoundingBox
+import org.osmdroid.util.GeoPoint
+import org.osmdroid.views.MapView
+import org.osmdroid.views.overlay.Marker
+import org.osmdroid.views.overlay.Polyline
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private fun fmtDate(ts: Long): String =
+    SimpleDateFormat("yyyy년 M월 d일 (E)", Locale.KOREA).format(Date(ts))
+
+private fun fmtTime(ts: Long): String =
+    SimpleDateFormat("HH:mm", Locale.KOREA).format(Date(ts))
+
+private fun fmtDateTime(ts: Long): String =
+    SimpleDateFormat("M월 d일 HH:mm", Locale.KOREA).format(Date(ts))
+
+private fun fmtDuration(start: Long, end: Long?): String {
+    if (end == null) return "진행 중"
+    val minutes = ((end - start) / 60_000L).coerceAtLeast(0)
+    return if (minutes >= 60) "${minutes / 60}시간 ${minutes % 60}분" else "${minutes}분"
+}
+
+@Composable
+fun MainScreens(onRerunWizard: () -> Unit) {
+    var tab by remember { mutableIntStateOf(0) }
+    var selectedDrive by remember { mutableStateOf<Drive?>(null) }
+
+    Scaffold(
+        bottomBar = {
+            NavigationBar {
+                NavigationBarItem(
+                    selected = tab == 0,
+                    onClick = { tab = 0; selectedDrive = null },
+                    icon = { Icon(Icons.Default.Dashboard, contentDescription = null) },
+                    label = { Text("대시보드") }
+                )
+                NavigationBarItem(
+                    selected = tab == 1,
+                    onClick = { tab = 1 },
+                    icon = { Icon(Icons.Default.DirectionsCar, contentDescription = null) },
+                    label = { Text("주행") }
+                )
+                NavigationBarItem(
+                    selected = tab == 2,
+                    onClick = { tab = 2; selectedDrive = null },
+                    icon = { Icon(Icons.Default.EvStation, contentDescription = null) },
+                    label = { Text("충전") }
+                )
+                NavigationBarItem(
+                    selected = tab == 3,
+                    onClick = { tab = 3; selectedDrive = null },
+                    icon = { Icon(Icons.Default.Settings, contentDescription = null) },
+                    label = { Text("설정") }
+                )
+            }
+        }
+    ) { padding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(padding)
+        ) {
+            val drive = selectedDrive
+            if (tab == 1 && drive != null) {
+                DriveDetailScreen(drive = drive, onBack = { selectedDrive = null })
+            } else {
+                when (tab) {
+                    0 -> DashboardScreen()
+                    1 -> DriveListScreen(onSelect = { selectedDrive = it })
+                    2 -> ChargeListScreen()
+                    else -> SettingsScreen(onRerunWizard = onRerunWizard)
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 대시보드
+
+@Composable
+private fun DashboardScreen() {
+    val context = LocalContext.current
+    var tick by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(5_000L)
+            tick++
+        }
+    }
+    // tick을 읽어 5초마다 재구성
+    @Suppress("UNUSED_EXPRESSION") tick
+
+    var serviceOn by remember { mutableStateOf(Prefs.serviceEnabled) }
+
+    val notifLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { /* 거부해도 서비스는 동작하지만 알림이 안 보인다 */ }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(20.dp)
+    ) {
+        Text(
+            Prefs.vehicleName.ifEmpty { "내 테슬라" },
+            style = MaterialTheme.typography.headlineMedium,
+            fontWeight = FontWeight.Bold
+        )
+        Text(
+            Prefs.vin,
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
+        )
+        Spacer(Modifier.height(16.dp))
+
+        InfoCard {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Default.BatteryChargingFull, contentDescription = null)
+                Spacer(Modifier.padding(horizontal = 4.dp))
+                Text(
+                    if (Prefs.lastBatteryLevel >= 0) "배터리 ${Prefs.lastBatteryLevel}%" else "배터리 정보 없음",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Spacer(Modifier.height(8.dp))
+            val stateText = when (Prefs.lastVehicleState) {
+                "driving" -> "주행 중"
+                "charging" -> "충전 중"
+                "parked" -> "주차 중"
+                "asleep" -> "수면 중"
+                "offline" -> "오프라인"
+                else -> "확인 전"
+            }
+            Text("상태: $stateText", fontSize = 16.sp)
+            if (Prefs.lastOdometerKm >= 0) {
+                Text("누적 주행거리: ${"%,.0f".format(Prefs.lastOdometerKm)} km", fontSize = 16.sp)
+            }
+            if (Prefs.lastSyncAt > 0) {
+                Text(
+                    "마지막 동기화: ${fmtDateTime(Prefs.lastSyncAt)}",
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                )
+            }
+            if (Prefs.lastError.isNotEmpty()) {
+                Spacer(Modifier.height(6.dp))
+                Text(Prefs.lastError, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+            }
+        }
+
+        InfoCard {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("주행 기록 수집", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text(
+                        "주행/충전 중 30초, 주차 중 2분, 수면 중 10분 간격으로 확인합니다. 차를 깨우지 않습니다.",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+                    )
+                }
+                Switch(
+                    checked = serviceOn,
+                    onCheckedChange = { on ->
+                        serviceOn = on
+                        if (on) {
+                            if (Build.VERSION.SDK_INT >= 33 &&
+                                ContextCompat.checkSelfPermission(
+                                    context, Manifest.permission.POST_NOTIFICATIONS
+                                ) != PackageManager.PERMISSION_GRANTED
+                            ) {
+                                notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            }
+                            PollService.start(context)
+                        } else {
+                            PollService.stop(context)
+                        }
+                    }
+                )
+            }
+        }
+
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = {
+                runCatching {
+                    context.startActivity(
+                        Intent(
+                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:${context.packageName}")
+                        )
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxWidth().height(48.dp)
+        ) {
+            Text("배터리 최적화 제외하기 (기록 누락 방지)")
+        }
+        Text(
+            "폰이 꺼져 있거나 앱이 강제 종료되면 그 시간의 주행은 기록되지 않습니다.",
+            fontSize = 12.sp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
+            modifier = Modifier.padding(top = 8.dp)
+        )
+    }
+}
+
+// ---------------------------------------------------------------- 주행 목록
+
+@Composable
+private fun DriveListScreen(onSelect: (Drive) -> Unit) {
+    val context = LocalContext.current
+    val drives = remember { DriveDb.get(context).listDrives() }
+    if (drives.isEmpty()) {
+        Column(Modifier.fillMaxSize().padding(20.dp)) {
+            Text("아직 주행 기록이 없습니다.", fontSize = 16.sp)
+            Text(
+                "수집이 켜진 상태에서 차를 운행하면 자동으로 쌓입니다.",
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+            )
+        }
+        return
+    }
+    val grouped = drives.groupBy { fmtDate(it.startAt) }
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        grouped.forEach { (date, dayDrives) ->
+            item {
+                Text(
+                    date,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    modifier = Modifier.padding(top = 18.dp, bottom = 6.dp)
+                )
+            }
+            items(dayDrives) { drive ->
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                        .clickable { onSelect(drive) },
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(Modifier.padding(14.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                "${fmtTime(drive.startAt)} – ${drive.endAt?.let { fmtTime(it) } ?: ""}",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                drive.distanceKm?.let { "%.1f km".format(it) } ?: "- km",
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "${fmtDuration(drive.startAt, drive.endAt)} · 최고 ${drive.maxSpeedKmh.toInt()} km/h" +
+                                (drive.energyKwhEst?.let { " · 약 %.1f kWh".format(it) } ?: "") +
+                                if (drive.startBattery >= 0 && drive.endBattery != null)
+                                    " · 배터리 ${drive.startBattery}%→${drive.endBattery}%" else "",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                        )
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(24.dp)) }
+    }
+}
+
+// ---------------------------------------------------------------- 주행 상세 + 지도
+
+@Composable
+private fun DriveDetailScreen(drive: Drive, onBack: () -> Unit) {
+    val context = LocalContext.current
+    val positions = remember(drive.id) { DriveDb.get(context).positionsForDrive(drive.id) }
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        ) {
+            IconButton(onClick = onBack) {
+                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "뒤로")
+            }
+            Text(
+                "${fmtDateTime(drive.startAt)} 주행",
+                fontWeight = FontWeight.Bold,
+                fontSize = 17.sp
+            )
+        }
+        Column(Modifier.padding(horizontal = 20.dp)) {
+            Text(
+                "${fmtTime(drive.startAt)} – ${drive.endAt?.let { fmtTime(it) } ?: ""} · " +
+                    "${fmtDuration(drive.startAt, drive.endAt)} · " +
+                    (drive.distanceKm?.let { "%.1f km".format(it) } ?: "- km")
+            )
+            Text(
+                "최고 속도 ${drive.maxSpeedKmh.toInt()} km/h" +
+                    (drive.energyKwhEst?.let { " · 에너지 약 %.1f kWh".format(it) } ?: ""),
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                fontSize = 14.sp
+            )
+        }
+        Spacer(Modifier.height(12.dp))
+        if (positions.isEmpty()) {
+            Text(
+                "이 주행에는 위치 기록이 없습니다.",
+                modifier = Modifier.padding(horizontal = 20.dp),
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+            )
+        } else {
+            val mapView = remember {
+                MapView(context).apply {
+                    setTileSource(TileSourceFactory.MAPNIK)
+                    setMultiTouchControls(true)
+                    val points = positions.map { GeoPoint(it.lat, it.lng) }
+                    val line = Polyline().apply {
+                        setPoints(points)
+                        outlinePaint.color = android.graphics.Color.rgb(62, 123, 250)
+                        outlinePaint.strokeWidth = 10f
+                    }
+                    overlays.add(line)
+                    val startMarker = Marker(this).apply {
+                        position = points.first()
+                        title = "출발"
+                        setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                    }
+                    val endMarker = Marker(this).apply {
+                        position = points.last()
+                        title = "도착"
+                        setAnchor(Marker.ANCHOR_CENTER, Marker.ANCHOR_BOTTOM)
+                    }
+                    overlays.add(startMarker)
+                    overlays.add(endMarker)
+                    post {
+                        if (points.size == 1) {
+                            controller.setZoom(15.0)
+                            controller.setCenter(points.first())
+                        } else {
+                            val box = BoundingBox.fromGeoPoints(points)
+                            zoomToBoundingBox(box, false, 80)
+                        }
+                    }
+                }
+            }
+            DisposableEffect(Unit) {
+                mapView.onResume()
+                onDispose {
+                    mapView.onPause()
+                    mapView.onDetach()
+                }
+            }
+            AndroidView(factory = { mapView }, modifier = Modifier.fillMaxSize())
+        }
+    }
+}
+
+// ---------------------------------------------------------------- 충전 목록
+
+@Composable
+private fun ChargeListScreen() {
+    val context = LocalContext.current
+    val charges = remember { DriveDb.get(context).listCharges() }
+    if (charges.isEmpty()) {
+        Column(Modifier.fillMaxSize().padding(20.dp)) {
+            Text("아직 충전 기록이 없습니다.", fontSize = 16.sp)
+        }
+        return
+    }
+    val grouped = charges.groupBy { fmtDate(it.startAt) }
+    LazyColumn(modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        grouped.forEach { (date, dayCharges) ->
+            item {
+                Text(
+                    date,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    modifier = Modifier.padding(top = 18.dp, bottom = 6.dp)
+                )
+            }
+            items(dayCharges) { charge: Charge ->
+                Card(
+                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(Modifier.padding(14.dp)) {
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                "${fmtTime(charge.startAt)} – ${charge.endAt?.let { fmtTime(it) } ?: ""}",
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                "+%.1f kWh".format(charge.energyAddedKwh),
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "${fmtDuration(charge.startAt, charge.endAt)}" +
+                                if (charge.startBattery >= 0 && charge.endBattery != null)
+                                    " · 배터리 ${charge.startBattery}%→${charge.endBattery}%" else "",
+                            fontSize = 13.sp,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                        )
+                    }
+                }
+            }
+        }
+        item { Spacer(Modifier.height(24.dp)) }
+    }
+}
+
+// ---------------------------------------------------------------- 설정
+
+@Composable
+private fun SettingsScreen(onRerunWizard: () -> Unit) {
+    val context = LocalContext.current
+    var capacity by remember { mutableStateOf(Prefs.batteryCapacityKwh.toInt().toString()) }
+    var message by remember { mutableStateOf("") }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(20.dp)
+    ) {
+        Text("설정", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+        Spacer(Modifier.height(16.dp))
+
+        InfoCard {
+            Text("연결 정보", fontWeight = FontWeight.Bold)
+            Spacer(Modifier.height(6.dp))
+            Text("주소: https://${Prefs.domain}", fontSize = 14.sp)
+            Text("차량: ${Prefs.vehicleName} (${Prefs.vin})", fontSize = 14.sp)
+            Text(
+                "Client Secret과 토큰은 이 폰 안에 암호화되어 저장됩니다.",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+            )
+        }
+
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = onRerunWizard,
+            modifier = Modifier.fillMaxWidth().height(48.dp)
+        ) { Text("설정 마법사 다시 실행") }
+
+        Spacer(Modifier.height(8.dp))
+        OutlinedButton(
+            onClick = {
+                val csv = buildDrivesCsv(DriveDb.get(context).listDrives(limit = 5000))
+                val dir = File(context.cacheDir, "exports").apply { mkdirs() }
+                val file = File(dir, "drivelog-drives.csv")
+                file.writeText(csv, Charsets.UTF_8)
+                val uri = FileProvider.getUriForFile(
+                    context, "${context.packageName}.fileprovider", file
+                )
+                val intent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/csv"
+                    putExtra(Intent.EXTRA_STREAM, uri)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                context.startActivity(Intent.createChooser(intent, "주행 기록 CSV 공유"))
+            },
+            modifier = Modifier.fillMaxWidth().height(48.dp)
+        ) { Text("주행 기록 CSV 내보내기") }
+
+        Spacer(Modifier.height(16.dp))
+        Text("배터리 용량 (kWh, 에너지 사용량 추정용)", fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.height(6.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            OutlinedTextField(
+                value = capacity,
+                onValueChange = { capacity = it.filter { ch -> ch.isDigit() } },
+                singleLine = true,
+                modifier = Modifier.weight(1f)
+            )
+            Spacer(Modifier.padding(horizontal = 4.dp))
+            Button(onClick = {
+                capacity.toDoubleOrNull()?.let {
+                    Prefs.batteryCapacityKwh = it
+                    message = "저장했습니다."
+                }
+            }) { Text("저장") }
+        }
+
+        Spacer(Modifier.height(16.dp))
+        Text(
+            "폴링 간격: 주행/충전 중 30초, 주차 중 2분, 수면 중 10분. " +
+                "Fleet API는 월 $10 크레딧이 제공되며, 이 간격이면 개인 1대 기준 크레딧 안에서 운용되는 것을 목표로 합니다.",
+            fontSize = 13.sp,
+            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
+        )
+
+        Spacer(Modifier.height(24.dp))
+        OutlinedButton(
+            onClick = {
+                PollService.stop(context)
+                Prefs.clearTokens()
+                message = "로그아웃했습니다. 앱을 다시 열면 설정 마법사가 나옵니다."
+                onRerunWizard()
+            },
+            modifier = Modifier.fillMaxWidth().height(48.dp)
+        ) { Text("테슬라 로그아웃") }
+
+        if (message.isNotEmpty()) {
+            Spacer(Modifier.height(12.dp))
+            Text(message, color = MaterialTheme.colorScheme.primary)
+        }
+    }
+}
+
+private fun buildDrivesCsv(drives: List<Drive>): String {
+    val sb = StringBuilder()
+    sb.append("﻿날짜,출발,도착,거리(km),최고속도(km/h),시작배터리(%),종료배터리(%),에너지추정(kWh),시작위도,시작경도,종료위도,종료경도\n")
+    val dateFmt = SimpleDateFormat("yyyy-MM-dd", Locale.KOREA)
+    val timeFmt = SimpleDateFormat("HH:mm", Locale.KOREA)
+    for (d in drives) {
+        sb.append(dateFmt.format(Date(d.startAt))).append(',')
+            .append(timeFmt.format(Date(d.startAt))).append(',')
+            .append(d.endAt?.let { timeFmt.format(Date(it)) } ?: "").append(',')
+            .append(d.distanceKm?.let { "%.2f".format(it) } ?: "").append(',')
+            .append("%.0f".format(d.maxSpeedKmh)).append(',')
+            .append(if (d.startBattery >= 0) d.startBattery.toString() else "").append(',')
+            .append(d.endBattery?.toString() ?: "").append(',')
+            .append(d.energyKwhEst?.let { "%.2f".format(it) } ?: "").append(',')
+            .append(d.startLat?.toString() ?: "").append(',')
+            .append(d.startLng?.toString() ?: "").append(',')
+            .append(d.endLat?.toString() ?: "").append(',')
+            .append(d.endLng?.toString() ?: "").append('\n')
+    }
+    return sb.toString()
+}

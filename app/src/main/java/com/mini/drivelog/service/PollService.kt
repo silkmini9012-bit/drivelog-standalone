@@ -1,0 +1,274 @@
+package com.mini.drivelog.service
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.mini.drivelog.MainActivity
+import com.mini.drivelog.data.DriveDb
+import com.mini.drivelog.data.Prefs
+import com.mini.drivelog.data.TeslaApi
+import com.mini.drivelog.data.TeslaApiException
+import com.mini.drivelog.data.VehicleSnapshot
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+/**
+ * 차량 데이터 폴링 포그라운드 서비스.
+ *
+ * - 차를 절대 깨우지 않는다(wake_up 미호출). 자고 있으면 408을 받고 길게 쉰다.
+ * - 주행/충전 중 30초, 온라인 대기 2분, 수면/오프라인 10분 간격.
+ * - 주행 감지: shift D/R/N 또는 속도>0이면 시작, P가 2분 이상 지속되면 종료.
+ * - 충전 감지: charging_state == "Charging"이면 시작, 그 외 상태면 종료.
+ */
+class PollService : Service() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var loopJob: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+
+    private var parkedSinceMs: Long = 0L
+    private var lastSnapshot: VehicleSnapshot? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        Prefs.init(this)
+        createChannel()
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DriveLog::poll").apply {
+            setReferenceCounted(false)
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val notification = buildNotification("차량 상태 확인 중…")
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIF_ID, notification)
+        }
+        if (loopJob?.isActive != true) {
+            loopJob = scope.launch { pollLoop() }
+        }
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        loopJob?.cancel()
+        scope.cancel()
+        if (wakeLock?.isHeld == true) wakeLock?.release()
+        super.onDestroy()
+    }
+
+    private suspend fun pollLoop() {
+        val db = DriveDb.get(this)
+        while (scope.isActive) {
+            var nextDelayMs = IDLE_INTERVAL_MS
+            wakeLock?.acquire(60_000L)
+            try {
+                val vin = Prefs.vin
+                if (vin.isEmpty()) {
+                    updateStatus("차량이 선택되지 않았습니다. 설정 마법사를 완료하세요.")
+                    nextDelayMs = ASLEEP_INTERVAL_MS
+                } else {
+                    val snapshot = TeslaApi.vehicleData(vin)
+                    nextDelayMs = onSnapshot(db, snapshot)
+                }
+                Prefs.lastError = ""
+            } catch (e: TeslaApiException) {
+                if (e.isVehicleAsleep) {
+                    // 차가 자는 중: 깨우지 않고 길게 쉰다. 진행 중 주행이 있으면 마지막 값으로 마감.
+                    finishOpenDriveIfAny(db)
+                    finishOpenChargeIfAny(db)
+                    Prefs.lastVehicleState = "asleep"
+                    Prefs.lastSyncAt = System.currentTimeMillis()
+                    updateStatus("차량 수면 중 · ${timeNow()} 확인")
+                    nextDelayMs = ASLEEP_INTERVAL_MS
+                } else if (e.isUnauthorized) {
+                    Prefs.lastError = "로그인이 만료됐습니다. 앱에서 다시 로그인하세요."
+                    updateStatus("로그인 만료 · 앱에서 다시 로그인하세요")
+                    nextDelayMs = ASLEEP_INTERVAL_MS
+                } else {
+                    Prefs.lastError = e.message ?: "알 수 없는 오류"
+                    updateStatus("오류: ${e.message?.lineSequence()?.firstOrNull() ?: ""}")
+                    nextDelayMs = ERROR_INTERVAL_MS
+                }
+            } catch (e: Exception) {
+                Prefs.lastError = e.message ?: "알 수 없는 오류"
+                updateStatus("오류: ${e.message ?: ""}")
+                nextDelayMs = ERROR_INTERVAL_MS
+            } finally {
+                if (wakeLock?.isHeld == true) wakeLock?.release()
+            }
+            delay(nextDelayMs)
+        }
+    }
+
+    /** 스냅샷 처리 후 다음 폴링 간격(ms)을 반환한다. */
+    private fun onSnapshot(db: DriveDb, s: VehicleSnapshot): Long {
+        lastSnapshot = s
+        Prefs.lastSyncAt = System.currentTimeMillis()
+        if (s.batteryLevel >= 0) Prefs.lastBatteryLevel = s.batteryLevel
+        if (s.odometerKm >= 0) Prefs.lastOdometerKm = s.odometerKm
+        s.vehicleName?.let { if (it.isNotEmpty()) Prefs.vehicleName = it }
+
+        val driving = s.shiftState in listOf("D", "R", "N") || s.speedKmh > 0.5
+        val charging = s.chargingState == "Charging"
+
+        // ---- 주행 상태 머신 ----
+        if (driving) {
+            parkedSinceMs = 0L
+            if (Prefs.currentDriveId < 0) {
+                Prefs.currentDriveId = db.startDrive(s)
+            }
+            db.updateDriveProgress(Prefs.currentDriveId, s)
+            db.addPosition(Prefs.currentDriveId, s)
+        } else if (Prefs.currentDriveId >= 0) {
+            // 주차 상태: 2분 이상 지속되면 주행 종료 (신호 대기/짧은 정차와 구분)
+            if (parkedSinceMs == 0L) parkedSinceMs = System.currentTimeMillis()
+            if (System.currentTimeMillis() - parkedSinceMs >= PARK_CONFIRM_MS) {
+                db.finishDrive(Prefs.currentDriveId, s, Prefs.batteryCapacityKwh)
+                Prefs.currentDriveId = -1L
+                parkedSinceMs = 0L
+            }
+        }
+
+        // ---- 충전 상태 머신 ----
+        if (charging) {
+            if (Prefs.currentChargeId < 0) {
+                Prefs.currentChargeId = db.startCharge(s)
+            } else {
+                db.updateChargeProgress(Prefs.currentChargeId, s)
+            }
+        } else if (Prefs.currentChargeId >= 0) {
+            db.finishCharge(Prefs.currentChargeId, s)
+            Prefs.currentChargeId = -1L
+        }
+
+        val stateLabel: String
+        val interval: Long
+        when {
+            driving -> {
+                Prefs.lastVehicleState = "driving"
+                stateLabel = "주행 중 · ${s.speedKmh.toInt()} km/h · 배터리 ${s.batteryLevel}%"
+                interval = ACTIVE_INTERVAL_MS
+            }
+            charging -> {
+                Prefs.lastVehicleState = "charging"
+                stateLabel = "충전 중 · 배터리 ${s.batteryLevel}% · +${"%.1f".format(s.chargeEnergyAddedKwh)} kWh"
+                interval = ACTIVE_INTERVAL_MS
+            }
+            else -> {
+                Prefs.lastVehicleState = "parked"
+                stateLabel = "주차 중 · 배터리 ${s.batteryLevel}% · ${timeNow()} 동기화"
+                interval = IDLE_INTERVAL_MS
+            }
+        }
+        updateStatus(stateLabel)
+        return interval
+    }
+
+    private fun finishOpenDriveIfAny(db: DriveDb) {
+        val driveId = Prefs.currentDriveId
+        val s = lastSnapshot
+        if (driveId >= 0 && s != null) {
+            db.finishDrive(driveId, s, Prefs.batteryCapacityKwh)
+        }
+        if (driveId >= 0) Prefs.currentDriveId = -1L
+        parkedSinceMs = 0L
+    }
+
+    private fun finishOpenChargeIfAny(db: DriveDb) {
+        val chargeId = Prefs.currentChargeId
+        val s = lastSnapshot
+        if (chargeId >= 0 && s != null) {
+            db.finishCharge(chargeId, s)
+        }
+        if (chargeId >= 0) Prefs.currentChargeId = -1L
+    }
+
+    // ---------------- 알림 ----------------
+
+    private fun createChannel() {
+        val manager = getSystemService(NotificationManager::class.java)
+        val channel = NotificationChannel(
+            CHANNEL_ID,
+            "주행 기록 수집",
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = "테슬라 차량 데이터를 주기적으로 확인합니다."
+            setShowBadge(false)
+        }
+        manager.createNotificationChannel(channel)
+    }
+
+    private fun buildNotification(text: String): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this, 0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+            .setContentTitle("DriveLog 단독")
+            .setContentText(text)
+            .setContentIntent(openIntent)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+    }
+
+    private fun updateStatus(text: String) {
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.notify(NOTIF_ID, buildNotification(text))
+    }
+
+    private fun timeNow(): String =
+        SimpleDateFormat("HH:mm", Locale.KOREA).format(Date())
+
+    companion object {
+        private const val CHANNEL_ID = "drivelog_poll"
+        private const val NOTIF_ID = 1001
+
+        private const val ACTIVE_INTERVAL_MS = 30_000L       // 주행/충전 중
+        private const val IDLE_INTERVAL_MS = 2 * 60_000L     // 온라인 대기
+        private const val ASLEEP_INTERVAL_MS = 10 * 60_000L  // 수면/오프라인
+        private const val ERROR_INTERVAL_MS = 5 * 60_000L
+        private const val PARK_CONFIRM_MS = 2 * 60_000L      // 주차 확정 시간
+
+        fun start(context: Context) {
+            Prefs.init(context)
+            Prefs.serviceEnabled = true
+            ContextCompat.startForegroundService(
+                context, Intent(context, PollService::class.java)
+            )
+        }
+
+        fun stop(context: Context) {
+            Prefs.init(context)
+            Prefs.serviceEnabled = false
+            context.stopService(Intent(context, PollService::class.java))
+        }
+    }
+}
