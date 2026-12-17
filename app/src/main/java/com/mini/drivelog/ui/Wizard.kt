@@ -416,7 +416,7 @@ fun WizardScreen(onDone: () -> Unit) {
                 // 주의: 이 LaunchedEffect는 consume()로 callback이 바뀌는 순간 취소된다.
                 // 그래서 토큰 교환은 화면 수명과 묶인 scope에서 따로 실행한다.
                 // (이전 버그: "The coroutine scope left the composition"으로 교환이 매번 중단됨)
-                scope.launch {
+                run {
                 try {
                     TeslaApi.exchangeCode(
                         code = code,
