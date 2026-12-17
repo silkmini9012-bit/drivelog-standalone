@@ -662,19 +662,23 @@ fun WebGuideScreen(
                     delay(1200)
                     if (!currentUrl.contains("developer.tesla.com/dashboard")) continue
                     webView.evaluateJavascript(dashJs) { result ->
-                        val kind = result?.trim()?.trim('"').orEmpty()
+                        val obj = parseTouchTarget(result)
+                        val kind = obj?.optString("kind").orEmpty()
                         if (kind != "none") noneCount = 0
-                        // 같은 화면에서 8초 넘게 안 넘어가면 그때만 사람에게 눌러 달라고 한다.
-                        // 그 전에는 앱이 누르는 중이니 손대지 말라고만 한다.
                         val now = android.os.SystemClock.uptimeMillis()
                         if (kind != dashKind) { dashKind = kind; dashSince = now }
+                        // 누를 곳이 있으면 진짜 손가락처럼 누른다 (3초에 한 번)
+                        if (obj != null && obj.has("width")) dispatchTouch("dash-$kind", obj)
+                        // 같은 화면에서 8초 넘게 그대로면 그때만 사람에게 부탁한다
                         val stuck = now - dashSince > 8_000
                         val auto = "앱이 자동으로 누르고 있어요\n화면을 누르지 말고 기다려 주세요" to false
                         val (text, handsOn) = when (kind) {
-                            "dash-list" -> if (stuck) "'$teslaAppName' 상자 안의\n노란 테두리 '세부내역 확인'을 눌러주세요" to true else auto
-                            "dash-tab" -> if (stuck) "화면 위쪽의 노란 테두리\n'자격 증명 및 API'를 눌러주세요" to true else auto
-                            "dash-fix" -> if (stuck) "앱 설정에 주소가 빠져 있어요.\n노란 테두리 'Edit(수정하기)'를 눌러주세요" to true else auto
-                            "dash-edit" -> if (stuck) "주소는 노란 칸에 들어가 있어요.\n노란 테두리 '저장(Save)'을 눌러주세요" to true else auto
+                            "dash-list" -> if (stuck) "'$teslaAppName' 상자 안의\n노란 테두리 '세부내역 확인(View Details)'을 눌러주세요" to true else auto
+                            "dash-tab" -> if (stuck) "화면 위쪽의 노란 테두리\n'Credentials & APIs'를 눌러주세요" to true else auto
+                            "dash-fix" -> if (stuck) "앱 설정에 주소가 빠져 있어요.\n'Client Details' 오른쪽 노란 테두리 'Edit'을 눌러주세요" to true else auto
+                            "dash-edit" -> if (stuck) "빈 노란 칸에 주소를 적어야 해요.\n'테슬라에 등록하기' 화면의 복사 버튼을 써주세요" to true else auto
+                            "dash-add" -> auto
+                            "dash-save" -> if (stuck) "주소가 들어갔어요.\n노란 테두리 'Save(저장)'을 눌러주세요" to true else auto
                             "dash-eye" -> if (stuck) "점(•••) 오른쪽의\n노란 테두리 눈 모양을 눌러주세요" to true else auto
                             "dash-ready" -> "다 됐어요! 앱이 코드를 읽고\n다음으로 넘어가요…" to false
                             "none" -> {
@@ -685,7 +689,7 @@ fun WebGuideScreen(
                                 (if (teslaAutoSubmit) "새 앱을 만들러 가요…\n기다려 주세요"
                                 else "아직 앱이 없어요. 앱으로 돌아가\n'테슬라에 등록하기'부터 해주세요") to !teslaAutoSubmit
                             }
-                            else -> null to false
+                            else -> if (stuck && kind == "wait") "잠시만요… 화면을 읽고 있어요" to false else null to false
                         }
                         if (text != null) {
                             bigText = text
@@ -1487,22 +1491,36 @@ fun teslaDashJs(appName: String, domain: String): String = """
   var origin = 'https://' + domain;
   var redirect = origin + '/auth/callback.html';
   function vis(e) { var r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }
-  function q(sel) { return Array.prototype.filter.call(document.querySelectorAll(sel), vis); }
-  function label(b) {
-    return ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.title || '')).toLowerCase().trim();
+  function own(e) { return ((e.innerText || e.value || '') + '').trim().toLowerCase(); }
+  // 글자가 정확히 맞는 "가장 안쪽" 요소들 (버튼이 아니라 span/div/a여도 찾는다)
+  function byText(re) {
+    var out = [];
+    var all = document.querySelectorAll('body *');
+    for (var i = 0; i < all.length; i++) {
+      var e = all[i];
+      if (!vis(e) || !re.test(own(e))) continue;
+      var inner = false;
+      for (var c = 0; c < e.children.length; c++) if (re.test(own(e.children[c]))) { inner = true; break; }
+      if (!inner) out.push(e);
+    }
+    return out;
   }
-  function hl(e) {
-    if (!e) return;
+  function clickable(e) {
+    return e.closest('button, a, [role=button], [role=link], [role=tab], [tabindex], label') || e;
+  }
+  // 앱(코틀린)이 진짜 손가락처럼 누르도록 위치를 알려준다
+  function target(kind, e) {
+    e = clickable(e);
+    window.__dlTouchTarget = e;
+    e.scrollIntoView({block: 'center'});
     e.style.outline = '5px solid #FFD43B';
     e.style.outlineOffset = '3px';
     e.style.borderRadius = '8px';
+    var r = e.getBoundingClientRect();
+    return JSON.stringify({kind: kind, left: r.left, top: r.top, width: r.width, height: r.height,
+      iw: window.innerWidth, ih: window.innerHeight});
   }
-  function once(key, ms) {
-    var t = window['__dl_' + key] || 0;
-    if (Date.now() - t < ms) return false;
-    window['__dl_' + key] = Date.now();
-    return true;
-  }
+  function plain(kind) { return JSON.stringify({kind: kind}); }
   function nearText(el) {
     var n = el;
     for (var d = 0; d < 4 && n; d++) {
@@ -1534,125 +1552,86 @@ fun teslaDashJs(appName: String, domain: String): String = """
     el.dispatchEvent(new Event('input', {bubbles: true}));
     el.dispatchEvent(new Event('change', {bubbles: true}));
   }
-  if (!document.body || location.pathname.indexOf('/dashboard') !== 0) return 'wait';
+  if (!document.body || location.pathname.indexOf('/dashboard') !== 0) return plain('wait');
   var text = (document.body.innerText || '').toLowerCase();
-  var buttons = q('button, a, [role=button], [role=tab]');
-
   if (text.indexOf(name) < 0) {
-    if (document.readyState === 'complete' && buttons.length > 3) {
-      buttons.filter(function(b) { return /새 애플리케이션|new application|create application/.test(label(b)); }).forEach(hl);
-      return 'none';
-    }
-    return 'wait';
+    return plain(document.readyState === 'complete' && document.querySelectorAll('button').length > 3 ? 'none' : 'wait');
   }
 
-  // 수정 화면 (내 앱): 입력칸 + 저장 버튼
-  var inputs = q('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=search]), textarea');
-  var saves = buttons.filter(function(b) {
-    return /^(저장|저장하기|save|save changes|update|업데이트|변경 사항 저장|submit|제출|완료|done)$/.test(label(b));
-  });
+  // 1) 수정 화면: 입력칸 + 저장 버튼
+  var inputs = Array.prototype.filter.call(document.querySelectorAll(
+    'input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=search]), textarea'), vis);
+  var saves = byText(/^(저장|저장하기|save|save changes|update|업데이트|변경 사항 저장|submit|제출|완료|done)$/);
   if (inputs.length > 0 && saves.length > 0) {
     var gotOrigin = false, gotRedirect = false;
     inputs.forEach(function(el) {
       var t = fieldText(el);
-      var want = null;
-      if (/리디렉션|리다이렉트|redirect/.test(t)) want = redirect;
-      else if (/출처|origin/.test(t)) want = origin;
-      else if (/반환|return/.test(t)) want = origin;
+      var want = /리디렉션|리다이렉트|redirect/.test(t) ? redirect
+        : /출처|origin/.test(t) ? origin
+        : /반환|return/.test(t) ? origin : null;
       if (!want) return;
       setValue(el, want);
-      hl(el);
-      if (el.value === want && /리디렉션|리다이렉트|redirect/.test(t)) gotRedirect = true;
-      if (el.value === want && /출처|origin/.test(t)) gotOrigin = true;
-      // 칸 옆에 '추가' 버튼이 있으면 한 번 눌러 목록에 넣는다
-      var box = el.parentElement;
-      for (var d = 0; d < 3 && box; d++, box = box.parentElement) {
-        var add = Array.prototype.filter.call(box.querySelectorAll('button'), function(b) {
-          return vis(b) && /^(\+|\+ ?add|add|추가|\+ ?추가)$/.test(label(b));
-        });
-        if (add.length) { if (once('add' + want + d, 4000) && el.value) add[0].click(); break; }
-      }
+      el.style.backgroundColor = '#FFF7CC';
+      if (el.value && /리디렉션|리다이렉트|redirect/.test(t)) gotRedirect = true;
+      if (el.value && /출처|origin/.test(t)) gotOrigin = true;
     });
-    q('input[type=checkbox]').forEach(function(b) {
+    Array.prototype.filter.call(document.querySelectorAll('input[type=checkbox]'), vis).forEach(function(b) {
       var t = fieldText(b).replace(/[\s_-]/g, '');
-      if (/authorizationcode|인증코드|vehicledevicedata|vehicleinformation|차량정보|vehiclelocation|차량위치|offlineaccess|openid/.test(t) && !b.checked) b.click();
+      if (/authorizationcode|인증코드/.test(t) && !b.checked) b.click();
     });
-    saves.forEach(hl);
-    saves[0].scrollIntoView({block: 'center'});
-    // 주소가 둘 다 들어갔으면 저장도 앱이 누른다
-    var listed = text.indexOf(domain) >= 0;
-    if ((gotOrigin && gotRedirect) || listed) {
-      if (once('save', 6000)) saves[0].click();
+    // 주소 칸 옆 '추가' 버튼이 있으면 그걸 먼저 누른다
+    var adds = byText(/^(\+|\+ ?add|add|추가|\+ ?추가|add url|url 추가)$/);
+    if (adds.length && (gotOrigin || gotRedirect) && !window.__dlAdded) {
+      window.__dlAdded = 1;
+      return target('dash-add', adds[0]);
     }
-    return 'dash-edit';
+    if (gotOrigin && gotRedirect) return target('dash-save', saves[0]);
+    return target('dash-edit', saves[0]);
   }
 
-  // 앱 정보 화면 (앱 이름 아래 탭이 있는 화면). 목록보다 먼저 확인한다.
-  var hasCreds = /고객\s*id|client\s*id/.test(text);
-  var tabs = buttons.filter(function(b) { return /자격\s*증명|credential/.test(label(b)); });
-  if (hasCreds) {
+  // 2) 앱 정보 화면 (Client ID가 보이는 화면)
+  if (/고객\s*id|client\s*id/.test(text)) {
     var originOk = text.indexOf(domain) >= 0;
     var grantOk = /authorization[-_ ]?code/.test(text);
     if (!originOk || !grantOk) {
-      var edits = buttons.filter(function(b) { return /^(수정하기|수정|edit)$/.test(label(b)); });
-      edits.forEach(hl);
-      if (edits.length) {
-        edits[0].scrollIntoView({block: 'center'});
-        if (once('edit', 6000)) edits[0].click();
-      }
-      return 'dash-fix';
+      var edits = byText(/^(수정하기|수정|edit)$/);
+      if (edits.length) return target('dash-fix', edits[edits.length - 1]);
+      return plain('dash-fix');
     }
     // 비밀 코드가 점으로 가려져 있으면 눈 모양
-    var all = document.querySelectorAll('span, div, p, input');
-    for (var k = 0; k < all.length; k++) {
-      var e = all[k];
-      var v = (e.tagName === 'INPUT') ? (e.type === 'password' ? '••••••' : e.value) : (e.children.length ? '' : (e.innerText || ''));
-      if (!/^[•●·∙*]{6,}$/.test((v || '').trim())) continue;
-      var host = e;
+    var dots = byText(/^[•●·∙*]{6,}$/);
+    if (dots.length) {
+      var host = dots[0];
       for (var u = 0; u < 4 && host; u++) {
         host = host.parentElement;
         if (!host) break;
         var eyes = Array.prototype.filter.call(host.querySelectorAll('button, [role=button], svg'), function(b) {
-          return vis(b) && !/generate|생성/.test(label(b));
+          return vis(b) && !/generate|생성/.test(own(b));
         });
-        if (eyes.length) {
-          var eye = eyes[eyes.length - 1];
-          var clickable = eye.closest('button, [role=button]') || eye;
-          hl(clickable);
-          clickable.scrollIntoView({block: 'center'});
-          if (once('eye', 3000)) clickable.dispatchEvent(new MouseEvent('click', {bubbles: true}));
-          return 'dash-eye';
-        }
+        if (eyes.length) return target('dash-eye', eyes[eyes.length - 1]);
       }
+      return plain('dash-eye');
     }
-    return 'dash-ready';
-  }
-  if (tabs.length) {
-    tabs.forEach(hl);
-    if (once('tab', 4000)) tabs[0].click();
-    return 'dash-tab';
+    return plain('dash-ready');
   }
 
-  // 목록 화면: 내 앱 상자의 '세부내역 확인'
-  var leaves = document.querySelectorAll('h1, h2, h3, h4, h5, p, span, div, a');
-  for (var i = 0; i < leaves.length; i++) {
-    var el = leaves[i];
-    if (el.children.length > 0 || (el.innerText || '').trim().toLowerCase() !== name) continue;
-    var box2 = el;
-    for (var d2 = 0; d2 < 7 && box2; d2++) {
-      box2 = box2.parentElement;
-      if (!box2) break;
-      var cand = Array.prototype.filter.call(box2.querySelectorAll('button, a'), function(b) {
-        return vis(b) && /세부\s*내역|view detail|^details$/.test(label(b));
+  // 3) 앱 정보 화면인데 다른 탭이 열려 있으면 '자격 증명 및 API' 탭
+  var tabs = byText(/자격\s*증명|^credentials/);
+  if (tabs.length) return target('dash-tab', tabs[0]);
+
+  // 4) 목록 화면: 내 앱 상자 안의 '세부내역 확인'
+  var titles = byText(new RegExp('^' + name.replace(/[.*+?^()|[\]\\]/g, '\\${'$'}&') + '${'$'}'));
+  for (var i = 0; i < titles.length; i++) {
+    var box = titles[i];
+    for (var d = 0; d < 7 && box; d++) {
+      box = box.parentElement;
+      if (!box) break;
+      var cand = Array.prototype.filter.call(box.querySelectorAll('*'), function(b) {
+        return vis(b) && /^(세부\s*내역\s*확인|view details|details)$/.test(own(b));
       });
-      if (cand.length) {
-        hl(cand[0]);
-        cand[0].scrollIntoView({block: 'center'});
-        if (once('open', 6000)) cand[0].click();
-        return 'dash-list';
-      }
+      if (cand.length) return target('dash-list', cand[cand.length - 1]);
     }
   }
-  return 'wait';
+  return plain('wait');
 })();
 """
