@@ -195,22 +195,6 @@ fun WebGuideScreen(
             )
         }
         if (bigText.isNotEmpty()) BigInstruction(bigText, bigHandsOn)
-        if (teslaGuide) {
-            TextButton(
-                onClick = {
-                    webView.evaluateJavascript(PAGE_OUTLINE_JS) { raw ->
-                        val outline = runCatching {
-                            org.json.JSONTokener(raw).nextValue() as? String
-                        }.getOrNull().orEmpty()
-                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
-                            as android.content.ClipboardManager
-                        cm.setPrimaryClip(android.content.ClipData.newPlainText("화면 정보", outline))
-                        android.widget.Toast.makeText(context, "복사했어요. 대화창에 붙여넣어 보내주세요", android.widget.Toast.LENGTH_LONG).show()
-                    }
-                },
-                modifier = Modifier.fillMaxWidth().height(40.dp)
-            ) { Text("📋 막히면: 화면 정보 복사 (붙여넣어 보내주세요)", fontSize = 15.sp) }
-        }
         if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
 
         val webView = remember {
@@ -722,6 +706,22 @@ fun WebGuideScreen(
                     }
                 }
             }
+        }
+        if (teslaGuide) {
+            TextButton(
+                onClick = {
+                    webView.evaluateJavascript(PAGE_OUTLINE_JS) { raw ->
+                        val outline = runCatching {
+                            org.json.JSONTokener(raw).nextValue() as? String
+                        }.getOrNull().orEmpty()
+                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                            as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("화면 정보", outline))
+                        android.widget.Toast.makeText(context, "복사했어요. 대화창에 붙여넣어 보내주세요", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(40.dp)
+            ) { Text("📋 막히면: 화면 정보 복사 (붙여넣어 보내주세요)", fontSize = 15.sp) }
         }
         AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize())
         Spacer(Modifier.size(0.dp))
