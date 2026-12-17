@@ -7,6 +7,7 @@ import android.os.SystemClock
 import android.view.MotionEvent
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.BackHandler
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.mini.drivelog.data.ChromeUserAgent
 import org.json.JSONObject
 
 /**
@@ -191,6 +193,18 @@ fun WebGuideScreen(
                 settings.domStorageEnabled = true
                 settings.loadWithOverviewMode = true
                 settings.useWideViewPort = true
+                // 크롬과 똑같이 보이게 한다. 기본 WebView UA의 "; wv" 표식이
+                // 있으면 GitHub이 인앱 WebView로 알아보고 크롬과 다르게
+                // 동작해 편집기 Commit 버튼이 눌리지 않았다.
+                settings.userAgentString = ChromeUserAgent.get(context)
+                @Suppress("DEPRECATION")
+                settings.databaseEnabled = true
+                settings.javaScriptCanOpenWindowsAutomatically = true
+                settings.setSupportMultipleWindows(false)
+                settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                settings.cacheMode = WebSettings.LOAD_DEFAULT
+                settings.builtInZoomControls = false
+                settings.displayZoomControls = false
                 CookieManager.getInstance().setAcceptCookie(true)
                 CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
                 webViewClient = object : WebViewClient() {

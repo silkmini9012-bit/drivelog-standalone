@@ -3,7 +3,6 @@ package com.mini.drivelog.data
 import android.content.Context
 import android.net.Uri
 import android.webkit.CookieManager
-import android.webkit.WebSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
@@ -61,9 +60,9 @@ object GithubWebApi {
         manager.flush()
     }
 
-    private fun userAgent(context: Context): String =
-        runCatching { WebSettings.getDefaultUserAgent(context) }
-            .getOrDefault("Mozilla/5.0 (Linux; Android) AppleWebKit/537.36")
+    // WebView와 똑같은 크롬 UA를 쓴다. 로그인 쿠키를 만든 브라우저와
+    // POST를 보내는 쪽이 달라 보이면 GitHub이 거절할 수 있다.
+    private fun userAgent(context: Context): String = ChromeUserAgent.get(context)
 
     private fun requestBuilder(context: Context, url: String): Request.Builder =
         Request.Builder()
