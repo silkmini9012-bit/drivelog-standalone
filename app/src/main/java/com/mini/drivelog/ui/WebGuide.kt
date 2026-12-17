@@ -1028,12 +1028,15 @@ fun teslaCodesScrapeJs(appName: String? = null, domain: String? = null): String 
     if (!m) return '';
     var rest = all.substring(m.index + m[0].length, m.index + m[0].length + 300);
     var t = rest.match(tokenRe);
-    return t ? t[0] : '';
+    return t ? (t[1] || t[0]) : '';
   }
   id = afterLabel(/client\s*id/i, uuidRe);
   if (!id) { var um = all.match(uuidRe); if (um) id = um[0]; }
-  secret = afterLabel(/client\s*secret/i, /[A-Za-z0-9._-]{20,}/);
-  if (secret === id) secret = '';
+  // 테슬라 비밀 코드는 'ta-secret.'으로 시작한다. 주소(…github.io) 같은 글자를 잘못 읽지 않게
+  // 그 모양을 먼저 찾고, 없으면 점·슬래시 없는 긴 글자만 받는다.
+  var ts = all.match(/ta-secret\.[A-Za-z0-9_-]{10,}/);
+  secret = ts ? ts[0] : afterLabel(/client\s*secret/i, /(?:^|[^A-Za-z0-9._\/-])([A-Za-z0-9_-]{24,})(?![A-Za-z0-9._\/-])/);
+  if (secret === id || /github\.io|http/.test(secret)) secret = '';
   // 라벨로 못 찾으면 입력칸 값 중 코드처럼 생긴 것을 쓴다
   if (!secret) {
     for (var v = 0; v < values.length; v++) {
