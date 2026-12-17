@@ -46,7 +46,7 @@ import kotlinx.coroutines.launch
 import java.security.SecureRandom
 
 // 화면 순서 (화면 하나에 큰 버튼 하나)
-// 0 시작 → 1 준비(자동) → 2 GitHub 이름 → 3 저장소 만들기 →
+// 0 시작 → 1 준비(자동) → 2 GitHub 로그인(이름 자동 감지) → 3 저장소 만들기 →
 // 4·5·6 파일 올리기 3번 → 7 주소 켜기+자동 확인 → 8 테슬라 등록 →
 // 9 코드 붙여넣고 연결 → 10 테슬라 로그인 → 11 차 고르기 → 12 끝
 private const val TOTAL_SCREENS = 13
@@ -67,7 +67,17 @@ private val REDIRECT_HTML = """
 </html>
 """.trimIndent()
 
-private data class WebTask(val title: String, val guide: String, val url: String, val autofill: String? = null)
+private data class WebTask(
+    val title: String,
+    val guide: String,
+    val url: String,
+    val autofill: String? = null,
+    val autofillHost: String? = "developer.tesla.com",
+    // true면 로그인된 GitHub 이름을 자동으로 감지한다 (사용자는 아이디를 몰라도 된다)
+    val detectGithub: Boolean = false,
+    // true면 페이지에 나온 테슬라 코드 두 개를 앱이 자동으로 읽는다 (복사 불필요)
+    val scrapeCodes: Boolean = false
+)
 
 @Composable
 private fun Explain(text: String) {
@@ -103,6 +113,11 @@ fun WizardScreen(onDone: () -> Unit) {
     var returnedFrom by remember { mutableIntStateOf(-1) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
+    // GitHub 로그인으로 자동 감지한 이름. 찾으면 잠깐 보여주고 자동으로 넘어간다.
+    var foundName by remember { mutableStateOf<String?>(null) }
+    // 테슬라 페이지에서 앱이 자동으로 읽은 코드 두 개 (사용자는 복사하지 않는다)
+    var scrapedId by remember { mutableStateOf(Prefs.clientId) }
+    var scrapedSecret by remember { mutableStateOf(Prefs.clientSecret) }
 
     fun go(next: Int) {
         screen = next.coerceIn(0, TOTAL_SCREENS - 1)
@@ -152,6 +167,26 @@ fun WizardScreen(onDone: () -> Unit) {
             guide = task.guide,
             url = task.url,
             autofillJs = task.autofill,
+            autofillHostContains = task.autofillHost,
+            pollJs = if (task.scrapeCodes) teslaCodesScrapeJs() else null,
+            onPollResult = if (task.scrapeCodes) { raw ->
+                // evaluateJavascript 결과는 JSON 문자열을 감싼 형태라 한 번 풀어준다
+                runCatching {
+                    val inner = org.json.JSONTokener(raw).nextValue() as? String ?: raw
+                    val obj = org.json.JSONObject(inner)
+                    val id = obj.optString("id").trim()
+                    val secret = obj.optString("secret").trim()
+                    if (id.isNotEmpty()) { scrapedId = id; Prefs.clientId = id }
+                    if (secret.isNotEmpty()) { scrapedSecret = secret; Prefs.clientSecret = secret }
+                }
+            } else null,
+            onGithubUsername = if (task.detectGithub) { name ->
+                // 이름 찾음: 저장하고 웹 화면을 닫은 뒤 자동으로 다음 단계로
+                username.value = name.lowercase()
+                Prefs.domain = "${name.lowercase()}.github.io"
+                foundName = name
+                webTask = null
+            } else null,
             onClose = {
                 returnedFrom = screen
                 webTask = null
@@ -216,43 +251,79 @@ fun WizardScreen(onDone: () -> Unit) {
                 }
             }
 
-            // ------------------------------------------------ 2. GitHub 이름
+            // ------------------------------------------------ 2. GitHub 로그인 (이름 자동 감지)
             2 -> {
-                StepHeader(3, TOTAL_SCREENS, "GitHub 이름 적기", "")
-                Explain("GitHub에서 쓰는\n내 이름을 적어주세요.")
-                OutlinedTextField(
-                    value = username.value,
-                    onValueChange = { username.value = it.trim() },
-                    label = { Text("내 GitHub 이름", fontSize = 18.sp) },
-                    placeholder = { Text("예: mini9012", fontSize = 20.sp) },
-                    singleLine = true,
-                    textStyle = TextStyle(fontSize = 22.sp),
-                    modifier = Modifier.fillMaxWidth().height(76.dp)
-                )
-                Spacer(Modifier.height(16.dp))
-                val valid = username.value.matches(Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$"))
-                PrimaryButton("👉 다음", enabled = valid) {
-                    Prefs.domain = domain
-                    go(3)
-                }
-                SecondaryButton("GitHub 계정이 없어요") {
-                    webTask = WebTask(
-                        "GitHub 가입하기",
-                        "가입하고 나서, 만든 이름을 앱에 적어주세요.",
-                        "https://github.com/signup"
+                StepHeader(3, TOTAL_SCREENS, "GitHub 로그인하기", "")
+                var manualInput by remember { mutableStateOf(false) }
+                val found = foundName
+                if (found != null) {
+                    // 이름 찾음: 잠깐 보여주고 자동으로 다음 단계로
+                    Explain("${found}님, 찾았어요 ✅")
+                    Spacer(Modifier.height(16.dp))
+                    PrimaryButton("👉 다음") {
+                        foundName = null
+                        go(3)
+                    }
+                    LaunchedEffect(found) {
+                        delay(1000)
+                        if (screen == 2) {
+                            foundName = null
+                            go(3)
+                        }
+                    }
+                } else if (manualInput) {
+                    // 숨은 폴백: 자동 감지가 안 될 때만 직접 적는다
+                    Explain("GitHub에서 쓰는\n내 이름을 적어주세요.")
+                    OutlinedTextField(
+                        value = username.value,
+                        onValueChange = { username.value = it.trim() },
+                        label = { Text("내 GitHub 이름", fontSize = 18.sp) },
+                        placeholder = { Text("예: mini9012", fontSize = 20.sp) },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 22.sp),
+                        modifier = Modifier.fillMaxWidth().height(76.dp)
                     )
+                    Spacer(Modifier.height(16.dp))
+                    val valid = username.value.matches(Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$"))
+                    PrimaryButton("👉 다음", enabled = valid) {
+                        Prefs.domain = domain
+                        go(3)
+                    }
+                    SecondaryButton("로그인으로 자동으로 찾기") { manualInput = false }
+                } else {
+                    Explain("버튼을 누르면 GitHub 페이지가 열려요.\n로그인만 하면 이름은 자동으로 알아내요.")
+                    Spacer(Modifier.height(16.dp))
+                    PrimaryButton(
+                        if (returnedFrom == screen) "👉 다시 열기" else "👉 GitHub 열기"
+                    ) {
+                        webTask = WebTask(
+                            "GitHub 로그인하기",
+                            "로그인만 하세요. 이름은 자동으로 찾아요.",
+                            "https://github.com/login",
+                            detectGithub = true
+                        )
+                    }
+                    SecondaryButton("GitHub 계정이 없어요") {
+                        webTask = WebTask(
+                            "GitHub 가입하기",
+                            "가입만 하세요. 이름은 자동으로 찾아요.",
+                            "https://github.com/signup",
+                            detectGithub = true
+                        )
+                    }
+                    SecondaryButton("이름을 직접 적을게요") { manualInput = true }
                 }
             }
 
             // ------------------------------------------------ 3. 저장소 만들기
             3 -> {
                 StepHeader(4, TOTAL_SCREENS, "GitHub에 올리기", "")
-                Explain("GitHub 페이지가 열려요.\n로그인하고, 아래쪽 초록색 버튼을 누르세요.")
+                Explain("GitHub 페이지가 열려요.\n아래쪽 초록색\nCreate repository 버튼을 누르세요.")
                 Spacer(Modifier.height(16.dp))
                 OpenThenDone(
                     task = WebTask(
                         "GitHub에 올리기",
-                        "로그인하고 아래쪽 초록색 버튼을 누르세요. 끝나면 왼쪽 위 닫기를 누르세요.",
+                        "아래쪽 초록색 Create repository 버튼을 누르세요. 끝나면 왼쪽 위 닫기를 누르세요.",
                         "https://github.com/new?name=$repo&visibility=public"
                     ),
                     next = 4
@@ -263,7 +334,7 @@ fun WizardScreen(onDone: () -> Unit) {
             4, 5, 6 -> {
                 val index = screen - 4
                 StepHeader(screen + 1, TOTAL_SCREENS, "파일 올리기 ${index + 1} / 3", "")
-                Explain("페이지가 열리면\n아래쪽 초록색 Commit 버튼만 누르세요.\n내용은 이미 채워져 있어요.")
+                Explain("페이지가 열리면\n초록색 Commit changes 버튼만 누르세요.\n내용은 이미 채워져 있어요.")
                 Spacer(Modifier.height(16.dp))
                 val (filename, content) = when (index) {
                     0 -> ".nojekyll" to ""
@@ -273,7 +344,7 @@ fun WizardScreen(onDone: () -> Unit) {
                 OpenThenDone(
                     task = WebTask(
                         "파일 올리기 ${index + 1} / 3",
-                        "아래쪽 초록색 Commit 버튼만 누르세요. 끝나면 왼쪽 위 닫기를 누르세요.",
+                        "초록색 Commit changes 버튼만 누르세요. 끝나면 왼쪽 위 닫기를 누르세요.",
                         fileUrl(filename, content)
                     ),
                     next = screen + 1
@@ -299,8 +370,10 @@ fun WizardScreen(onDone: () -> Unit) {
                     SecondaryButton("주소 켜는 페이지 다시 열기") {
                         webTask = WebTask(
                             "주소 켜기",
-                            "Branch에서 main을 고르고 Save를 누르세요. 끝나면 왼쪽 위 닫기를 누르세요.",
-                            "https://github.com/$user/$repo/settings/pages"
+                            "잠깐만 기다리세요. 자동으로 켜고 있어요. 끝나면 왼쪽 위 닫기를 누르세요.",
+                            "https://github.com/$user/$repo/settings/pages",
+                            autofill = githubPagesAutoJs(),
+                            autofillHost = "github.com"
                         )
                     }
                 } else if (returnedFrom == screen) {
@@ -310,18 +383,22 @@ fun WizardScreen(onDone: () -> Unit) {
                     SecondaryButton("다시 열기") {
                         webTask = WebTask(
                             "주소 켜기",
-                            "Branch에서 main을 고르고 Save를 누르세요. 끝나면 왼쪽 위 닫기를 누르세요.",
-                            "https://github.com/$user/$repo/settings/pages"
+                            "잠깐만 기다리세요. 자동으로 켜고 있어요. 끝나면 왼쪽 위 닫기를 누르세요.",
+                            "https://github.com/$user/$repo/settings/pages",
+                            autofill = githubPagesAutoJs(),
+                            autofillHost = "github.com"
                         )
                     }
                 } else {
-                    Explain("페이지가 열리면\nBranch에서 main을 고르고\nSave를 누르세요.")
+                    Explain("페이지가 열리면 앱이 자동으로 켜요.\n잠깐 기다렸다가\n왼쪽 위 닫기를 누르세요.")
                     Spacer(Modifier.height(16.dp))
                     PrimaryButton("👉 여기를 누르세요") {
                         webTask = WebTask(
                             "주소 켜기",
-                            "Branch에서 main을 고르고 Save를 누르세요. 끝나면 왼쪽 위 닫기를 누르세요.",
-                            "https://github.com/$user/$repo/settings/pages"
+                            "잠깐만 기다리세요. 자동으로 켜고 있어요. 끝나면 왼쪽 위 닫기를 누르세요.",
+                            "https://github.com/$user/$repo/settings/pages",
+                            autofill = githubPagesAutoJs(),
+                            autofillHost = "github.com"
                         )
                     }
                 }
@@ -359,7 +436,8 @@ fun WizardScreen(onDone: () -> Unit) {
                         "테슬라에 등록하기",
                         "로그인하고 제출 버튼만 누르세요. 끝나면 왼쪽 위 닫기를 누르세요.",
                         "https://developer.tesla.com/",
-                        autofill = teslaDevAutofillJs(Prefs.domain)
+                        autofill = teslaDevAutofillJs(Prefs.domain),
+                        scrapeCodes = true
                     ),
                     next = 9
                 )
@@ -377,75 +455,98 @@ fun WizardScreen(onDone: () -> Unit) {
                     )
                     CopyRow("앱 이름 칸", "DriveLog 단독", monospace = false)
                     CopyRow("설명 칸", "개인 차량 주행/충전 기록을 본인 기기에만 저장하는 개인용 로거", monospace = false)
-                    CopyRow("주소 칸 (Allowed Origins)", "https://${Prefs.domain}")
-                    CopyRow("돌아올 주소 칸 (Redirect URIs)", "https://${Prefs.domain}/auth/callback.html")
-                    CopyRow("체크할 항목", "openid, offline_access, vehicle_device_data, vehicle_location")
+                    CopyRow("주소 칸 — 영어로 Allowed Origins라고 써 있어요", "https://${Prefs.domain}")
+                    CopyRow("돌아올 주소 칸 — 영어로 Redirect URIs라고 써 있어요", "https://${Prefs.domain}/auth/callback.html")
+                    CopyRow("체크할 항목 — 이 영어 단어들을 찾아 체크하세요", "openid, offline_access, vehicle_device_data, vehicle_location")
                 }
             }
 
-            // ------------------------------------------------ 9. 코드 붙여넣고 연결
+            // ------------------------------------------------ 9. 코드 자동으로 찾고 연결
             9 -> {
-                StepHeader(10, TOTAL_SCREENS, "코드 붙여넣기", "")
-                var clientId by remember { mutableStateOf(Prefs.clientId) }
-                var clientSecret by remember { mutableStateOf(Prefs.clientSecret) }
-                Explain("테슬라 페이지에 나온\n두 개의 코드를 붙여넣으세요.")
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = clientId,
-                        onValueChange = { clientId = it },
-                        label = { Text("첫 번째 코드 (Client ID)", fontSize = 16.sp) },
-                        singleLine = true,
-                        textStyle = TextStyle(fontSize = 18.sp),
-                        modifier = Modifier.weight(1f).height(72.dp)
-                    )
-                    TextButton(onClick = {
-                        clipboard.getText()?.text?.let { clientId = it.trim() }
-                    }) { Text("붙여넣기", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
-                }
-                Spacer(Modifier.height(12.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = clientSecret,
-                        onValueChange = { clientSecret = it },
-                        label = { Text("두 번째 코드 (Client Secret)", fontSize = 16.sp) },
-                        singleLine = true,
-                        textStyle = TextStyle(fontSize = 18.sp),
-                        modifier = Modifier.weight(1f).height(72.dp)
-                    )
-                    TextButton(onClick = {
-                        clipboard.getText()?.text?.let { clientSecret = it.trim() }
-                    }) { Text("붙여넣기", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
-                }
-                Spacer(Modifier.height(20.dp))
-                if (busy) {
-                    CircularProgressIndicator(modifier = Modifier.size(56.dp))
-                    Explain("연결하고 있어요…")
-                } else {
-                    PrimaryButton(
-                        "👉 연결하기",
-                        enabled = clientId.isNotBlank() && clientSecret.isNotBlank()
-                    ) {
-                        Prefs.clientId = clientId.trim()
-                        Prefs.clientSecret = clientSecret.trim()
-                        if (Prefs.partnerRegistered) {
-                            go(10)
-                        } else {
-                            busy = true
-                            error = ""
-                            scope.launch {
-                                try {
-                                    val token = TeslaApi.partnerToken(Prefs.clientId, Prefs.clientSecret)
-                                    TeslaApi.registerPartner(token, Prefs.domain)
-                                    Prefs.partnerRegistered = true
-                                    go(10)
-                                } catch (e: TeslaApiException) {
-                                    error = "연결이 안 됐어요 😢\n코드를 제대로 붙여넣었는지 확인하고\n다시 눌러주세요."
-                                } finally {
-                                    busy = false
-                                }
+                StepHeader(10, TOTAL_SCREENS, "연결하기", "")
+                var manualPaste by remember { mutableStateOf(false) }
+                val foundBoth = scrapedId.isNotBlank() && scrapedSecret.isNotBlank()
+
+                fun connect() {
+                    Prefs.clientId = scrapedId.trim()
+                    Prefs.clientSecret = scrapedSecret.trim()
+                    if (Prefs.partnerRegistered) {
+                        go(10)
+                    } else {
+                        busy = true
+                        error = ""
+                        scope.launch {
+                            try {
+                                val token = TeslaApi.partnerToken(Prefs.clientId, Prefs.clientSecret)
+                                TeslaApi.registerPartner(token, Prefs.domain)
+                                Prefs.partnerRegistered = true
+                                go(10)
+                            } catch (e: TeslaApiException) {
+                                error = "연결이 안 됐어요 😢\n아래 버튼을 다시 눌러주세요."
+                            } finally {
+                                busy = false
                             }
                         }
                     }
+                }
+
+                if (busy) {
+                    Explain("연결하고 있어요…\n잠시만 기다려 주세요.")
+                    Spacer(Modifier.height(24.dp))
+                    CircularProgressIndicator(modifier = Modifier.size(56.dp))
+                } else if (foundBoth && !manualPaste) {
+                    // 앱이 페이지에서 코드를 직접 찾았다. 사용자는 버튼 하나만 누른다.
+                    Explain("코드를 자동으로 찾았어요 ✅\n아래 버튼만 누르세요.")
+                    Spacer(Modifier.height(16.dp))
+                    PrimaryButton("👉 연결하기") { connect() }
+                    SecondaryButton("자동으로 못 찾았으면 여기를 누르세요") { manualPaste = true }
+                } else if (!manualPaste) {
+                    Explain("테슬라 페이지에 나온 코드를\n앱이 자동으로 찾아요.\n페이지를 열고 잠깐 기다리세요.")
+                    Spacer(Modifier.height(16.dp))
+                    PrimaryButton(
+                        if (returnedFrom == screen) "👉 다시 열기" else "👉 테슬라 페이지 열기"
+                    ) {
+                        webTask = WebTask(
+                            "연결하기",
+                            "잠깐만 기다리세요. 코드를 자동으로 찾고 있어요. 끝나면 왼쪽 위 닫기를 누르세요.",
+                            "https://developer.tesla.com/",
+                            scrapeCodes = true
+                        )
+                    }
+                    SecondaryButton("자동으로 못 찾았으면 여기를 누르세요") { manualPaste = true }
+                } else {
+                    // 숨은 폴백: 자동 찾기가 실패했을 때만 직접 붙여넣는다
+                    Explain("테슬라 페이지에 나온\n두 개의 코드를 붙여넣으세요.")
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = scrapedId,
+                            onValueChange = { scrapedId = it },
+                            label = { Text("첫 번째 코드", fontSize = 16.sp) },
+                            singleLine = true,
+                            textStyle = TextStyle(fontSize = 18.sp),
+                            modifier = Modifier.weight(1f).height(72.dp)
+                        )
+                        TextButton(onClick = {
+                            clipboard.getText()?.text?.let { scrapedId = it.trim() }
+                        }) { Text("붙여넣기", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = scrapedSecret,
+                            onValueChange = { scrapedSecret = it },
+                            label = { Text("두 번째 코드", fontSize = 16.sp) },
+                            singleLine = true,
+                            textStyle = TextStyle(fontSize = 18.sp),
+                            modifier = Modifier.weight(1f).height(72.dp)
+                        )
+                        TextButton(onClick = {
+                            clipboard.getText()?.text?.let { scrapedSecret = it.trim() }
+                        }) { Text("붙여넣기", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+                    }
+                    Spacer(Modifier.height(20.dp))
+                    PrimaryButton("👉 연결하기", enabled = foundBoth) { connect() }
+                    SecondaryButton("자동으로 찾기") { manualPaste = false }
                 }
             }
 
@@ -484,17 +585,37 @@ fun WizardScreen(onDone: () -> Unit) {
                 }
             }
 
-            // ------------------------------------------------ 11. 차 고르기
+            // ------------------------------------------------ 11. 차 고르기 (한 대면 자동)
             11 -> {
                 StepHeader(12, TOTAL_SCREENS, "내 차 고르기", "")
                 var vehicles by remember { mutableStateOf<List<VehicleInfo>>(emptyList()) }
                 var loading by remember { mutableStateOf(true) }
-                LaunchedEffect(Unit) {
+                var reload by remember { mutableIntStateOf(0) }
+
+                fun pick(vehicle: VehicleInfo) {
+                    Prefs.vin = vehicle.vin
+                    Prefs.vehicleName = vehicle.displayName
+                    Prefs.setupDone = true
+                    PollService.start(context)
+                    go(12)
+                }
+
+                LaunchedEffect(reload) {
+                    loading = true
                     try {
                         vehicles = TeslaApi.listVehicles()
-                        if (vehicles.isEmpty()) error = "차가 안 보여요 😢\n테슬라 계정에 차가 있는지 확인해 주세요."
+                        error = when {
+                            vehicles.isEmpty() ->
+                                "차가 안 보여요 😢\n아래 버튼을 다시 눌러주세요."
+                            vehicles.size == 1 -> {
+                                // 차가 한 대만 있으면 고를 필요 없이 자동으로 정한다
+                                pick(vehicles[0])
+                                ""
+                            }
+                            else -> ""
+                        }
                     } catch (e: TeslaApiException) {
-                        error = "차를 못 찾았어요 😢\n잠시 후 다시 들어와 주세요."
+                        error = "차를 못 찾았어요 😢\n아래 버튼을 다시 눌러주세요."
                     } finally {
                         loading = false
                     }
@@ -503,18 +624,15 @@ fun WizardScreen(onDone: () -> Unit) {
                     Explain("차를 찾고 있어요…")
                     Spacer(Modifier.height(24.dp))
                     CircularProgressIndicator(modifier = Modifier.size(56.dp))
-                } else {
+                } else if (vehicles.size > 1) {
                     Explain("기록할 차를 눌러주세요.")
                     vehicles.forEach { vehicle ->
                         Spacer(Modifier.height(12.dp))
-                        PrimaryButton("🚗 ${vehicle.displayName}") {
-                            Prefs.vin = vehicle.vin
-                            Prefs.vehicleName = vehicle.displayName
-                            Prefs.setupDone = true
-                            PollService.start(context)
-                            go(12)
-                        }
+                        PrimaryButton("🚗 ${vehicle.displayName}") { pick(vehicle) }
                     }
+                } else {
+                    Spacer(Modifier.height(16.dp))
+                    PrimaryButton("👉 다시 찾기") { reload++ }
                 }
             }
 
@@ -522,10 +640,53 @@ fun WizardScreen(onDone: () -> Unit) {
             else -> {
                 StepHeader(13, TOTAL_SCREENS, "끝났어요 🎉", "")
                 Explain("이제 운전하면\n자동으로 기록돼요.")
+                // 알림 권한은 여기서 바로 묻는다 (설정에서 찾을 필요 없음)
+                val notifLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+                ) { }
+                LaunchedEffect(Unit) {
+                    PollService.start(context)
+                    if (android.os.Build.VERSION.SDK_INT >= 33 &&
+                        androidx.core.content.ContextCompat.checkSelfPermission(
+                            context, android.Manifest.permission.POST_NOTIFICATIONS
+                        ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notifLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                }
+                val powerManager = context.getSystemService(android.content.Context.POWER_SERVICE)
+                    as android.os.PowerManager
+                var batteryOk by remember {
+                    mutableStateOf(powerManager.isIgnoringBatteryOptimizations(context.packageName))
+                }
+                // 배터리 화면에서 돌아오면 다시 확인
+                LaunchedEffect(returnedFrom) {
+                    batteryOk = powerManager.isIgnoringBatteryOptimizations(context.packageName)
+                }
                 Spacer(Modifier.height(16.dp))
-                PrimaryButton("👉 기록 보러 가기") {
-                    Prefs.wizardStep = 0
-                    onDone()
+                if (!batteryOk) {
+                    Explain("기록이 빠지지 않게\n아래 버튼을 누르고\n허용을 눌러주세요.")
+                    Spacer(Modifier.height(12.dp))
+                    PrimaryButton("👉 기록이 빠지지 않게 하기") {
+                        runCatching {
+                            context.startActivity(
+                                android.content.Intent(
+                                    android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                    Uri.parse("package:${context.packageName}")
+                                )
+                            )
+                        }
+                        returnedFrom = screen
+                    }
+                    SecondaryButton("나중에 할게요, 기록 보러 가기") {
+                        Prefs.wizardStep = 0
+                        onDone()
+                    }
+                } else {
+                    PrimaryButton("👉 기록 보러 가기") {
+                        Prefs.wizardStep = 0
+                        onDone()
+                    }
                 }
             }
         }

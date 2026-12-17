@@ -208,7 +208,7 @@ private fun DashboardScreen() {
             }
             if (Prefs.lastError.isNotEmpty()) {
                 Spacer(Modifier.height(6.dp))
-                Text(Prefs.lastError, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+                Text(Prefs.lastError, color = MaterialTheme.colorScheme.error, fontSize = 18.sp, lineHeight = 26.sp)
             }
         }
 
@@ -247,21 +247,25 @@ private fun DashboardScreen() {
             }
         }
 
-        Spacer(Modifier.height(8.dp))
-        OutlinedButton(
-            onClick = {
-                runCatching {
-                    context.startActivity(
-                        Intent(
-                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
-                            Uri.parse("package:${context.packageName}")
+        val powerManager = context.getSystemService(android.content.Context.POWER_SERVICE)
+            as android.os.PowerManager
+        if (!powerManager.isIgnoringBatteryOptimizations(context.packageName)) {
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton(
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(
+                                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                                Uri.parse("package:${context.packageName}")
+                            )
                         )
-                    )
-                }
-            },
-            modifier = Modifier.fillMaxWidth().height(64.dp)
-        ) {
-            Text("기록이 빠지지 않게 하기", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp)
+            ) {
+                Text("기록이 빠지지 않게 하기", fontSize = 19.sp, fontWeight = FontWeight.Bold)
+            }
         }
         Text(
             "폰이 꺼져 있으면 그때 운전한 건 기록이 안 돼요.",
@@ -527,11 +531,18 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
                     putExtra(Intent.EXTRA_STREAM, uri)
                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }
-                context.startActivity(Intent.createChooser(intent, "주행 기록 CSV 공유"))
+                context.startActivity(Intent.createChooser(intent, "운전 기록 파일 보내기"))
             },
             modifier = Modifier.fillMaxWidth().height(64.dp)
         ) { Text("운전 기록 파일로 보내기", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
 
+        Spacer(Modifier.height(16.dp))
+        var showAdvanced by remember { mutableStateOf(false) }
+        OutlinedButton(
+            onClick = { showAdvanced = !showAdvanced },
+            modifier = Modifier.fillMaxWidth().height(64.dp)
+        ) { Text(if (showAdvanced) "자세한 설정 접기" else "자세한 설정", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+        if (showAdvanced) {
         Spacer(Modifier.height(16.dp))
         Text("배터리 크기 (모르면 그대로 두세요)", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
         Spacer(Modifier.height(6.dp))
@@ -549,6 +560,7 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
                     message = "저장했어요."
                 }
             }) { Text("저장") }
+        }
         }
 
         Spacer(Modifier.height(16.dp))

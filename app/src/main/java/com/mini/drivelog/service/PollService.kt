@@ -88,7 +88,7 @@ class PollService : Service() {
             try {
                 val vin = Prefs.vin
                 if (vin.isEmpty()) {
-                    updateStatus("차량이 선택되지 않았습니다. 설정 마법사를 완료하세요.")
+                    updateStatus("아직 준비가 안 끝났어요")
                     nextDelayMs = ASLEEP_INTERVAL_MS
                 } else {
                     val snapshot = TeslaApi.vehicleData(vin)
@@ -102,20 +102,20 @@ class PollService : Service() {
                     finishOpenChargeIfAny(db)
                     Prefs.lastVehicleState = "asleep"
                     Prefs.lastSyncAt = System.currentTimeMillis()
-                    updateStatus("차량 수면 중 · ${timeNow()} 확인")
+                    updateStatus("차가 자고 있어요 😴 · ${timeNow()} 확인")
                     nextDelayMs = ASLEEP_INTERVAL_MS
                 } else if (e.isUnauthorized) {
-                    Prefs.lastError = "로그인이 만료됐습니다. 앱에서 다시 로그인하세요."
-                    updateStatus("로그인 만료 · 앱에서 다시 로그인하세요")
+                    Prefs.lastError = "로그인이 풀렸어요 😢\n설정에서 처음 설정을 다시 해주세요."
+                    updateStatus("로그인이 풀렸어요 · 앱을 열어주세요")
                     nextDelayMs = ASLEEP_INTERVAL_MS
                 } else {
-                    Prefs.lastError = e.message ?: "알 수 없는 오류"
-                    updateStatus("오류: ${e.message?.lineSequence()?.firstOrNull() ?: ""}")
+                    Prefs.lastError = "연결이 잠깐 안 됐어요. 저절로 다시 해요."
+                    updateStatus("연결이 잠깐 안 됐어요 · 저절로 다시 해요")
                     nextDelayMs = ERROR_INTERVAL_MS
                 }
             } catch (e: Exception) {
-                Prefs.lastError = e.message ?: "알 수 없는 오류"
-                updateStatus("오류: ${e.message ?: ""}")
+                Prefs.lastError = "연결이 잠깐 안 됐어요. 저절로 다시 해요."
+                updateStatus("연결이 잠깐 안 됐어요 · 저절로 다시 해요")
                 nextDelayMs = ERROR_INTERVAL_MS
             } finally {
                 if (wakeLock?.isHeld == true) wakeLock?.release()

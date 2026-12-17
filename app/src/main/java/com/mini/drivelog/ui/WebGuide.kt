@@ -28,10 +28,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -46,6 +48,9 @@ import org.json.JSONObject
  * - GitHub/Tesla 페이지를 앱 안에서 열고, 상단에 "지금 할 일"을 항상 표시한다.
  * - drivelog:// 딥링크는 가로채서 AuthCallbackBus로 전달한다(OAuth 콜백).
  * - autofillJs가 있으면 페이지 로드 완료마다 주입한다(테슬라 개발자 폼 자동완성).
+ * - onGithubUsername이 있으면 로그인된 GitHub 이름을 자동으로 감지해 알려준다.
+ *   GitHub은 로그인 상태 페이지에 <meta name="user-login"> 태그를 넣는다.
+ *   사용자는 자기 아이디를 몰라도 되고, 적을 필요도 없다.
  * - 로그인/비밀번호는 사용자가 직접 입력하며 앱은 저장하지 않는다.
  */
 @SuppressLint("SetJavaScriptEnabled")
@@ -55,11 +60,33 @@ fun WebGuideScreen(
     guide: String,
     url: String,
     autofillJs: String? = null,
+    // autofillJs를 주입할 주소에 포함돼야 하는 문자열 (null이면 모든 페이지)
+    autofillHostContains: String? = "developer.tesla.com",
+    onGithubUsername: ((String) -> Unit)? = null,
+    // 1.5초마다 실행해 페이지에서 값을 읽어오는 JS. 결과(JSON 문자열)를 콜백으로 넘긴다.
+    // 예: 테슬라 등록 후 화면에 나온 코드를 사용자가 복사하지 않아도 앱이 직접 읽는다.
+    pollJs: String? = null,
+    onPollResult: ((String) -> Unit)? = null,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
     var loading by remember { mutableStateOf(true) }
     var currentUrl by remember { mutableStateOf(url) }
+    var usernameFound by remember { mutableStateOf(false) }
+
+    // 로그인된 GitHub 이름 자동 감지 (한 번만 알린다)
+    fun detectGithubUsername(view: WebView?) {
+        if (onGithubUsername == null || usernameFound || view == null) return
+        view.evaluateJavascript(GITHUB_USERNAME_JS) { result ->
+            if (usernameFound) return@evaluateJavascript
+            // evaluateJavascript 결과는 JSON 문자열이라 따옴표가 붙어 온다
+            val name = result?.trim()?.trim('"')?.trim().orEmpty()
+            if (name != "null" && name.matches(GITHUB_USERNAME_REGEX)) {
+                usernameFound = true
+                onGithubUsername(name)
+            }
+        }
+    }
 
     BackHandler { onClose() }
 
@@ -126,10 +153,12 @@ fun WebGuideScreen(
                         loading = false
                         if (pageUrl != null) currentUrl = pageUrl
                         if (autofillJs != null && pageUrl != null &&
-                            pageUrl.contains("developer.tesla.com")
+                            (autofillHostContains == null || pageUrl.contains(autofillHostContains))
                         ) {
                             view?.evaluateJavascript(autofillJs, null)
                         }
+                        // 페이지가 바뀔 때마다 GitHub 로그인 이름 확인
+                        detectGithubUsername(view)
                     }
                 }
                 loadUrl(url)
@@ -138,10 +167,40 @@ fun WebGuideScreen(
         DisposableEffect(Unit) {
             onDispose { webView.destroy() }
         }
+        // 로그인 후 대시보드로 이동하는 등 페이지 로드 완료를 놓쳐도
+        // 1.5초마다 다시 확인해서 이름을 찾아낸다.
+        if (onGithubUsername != null) {
+            LaunchedEffect(Unit) {
+                while (!usernameFound) {
+                    delay(1500)
+                    detectGithubUsername(webView)
+                }
+            }
+        }
+        // 페이지에서 값 읽어오기 (테슬라 코드 자동 찾기 등)
+        if (pollJs != null && onPollResult != null) {
+            LaunchedEffect(Unit) {
+                while (true) {
+                    delay(1500)
+                    webView.evaluateJavascript(pollJs) { result ->
+                        val raw = result?.trim().orEmpty()
+                        if (raw.isNotEmpty() && raw != "null") onPollResult(raw)
+                    }
+                }
+            }
+        }
         AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize())
         Spacer(Modifier.size(0.dp))
     }
 }
+
+/** GitHub이 로그인 상태 페이지에 넣는 meta 태그에서 사용자명을 읽는다. */
+private const val GITHUB_USERNAME_JS =
+    "(function(){var m=document.querySelector('meta[name=\"user-login\"]');" +
+        "return m?m.content:'';})()"
+
+private val GITHUB_USERNAME_REGEX =
+    Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$")
 
 /**
  * developer.tesla.com 앱 등록 폼 자동완성 JS (best-effort).
@@ -198,11 +257,45 @@ fun teslaDevAutofillJs(domain: String): String {
           }
         }
       }
+      function fillEmpty(keywords, value) {
+        // 이미 값이 있는 칸(로그인 이메일 등)은 건드리지 않는다
+        var fields = document.querySelectorAll('input:not([type=password]):not([type=checkbox]):not([type=radio]), textarea');
+        for (var i = 0; i < fields.length; i++) {
+          if (fields[i].value) continue;
+          var t = labelText(fields[i]);
+          for (var k = 0; k < keywords.length; k++) {
+            if (t.indexOf(keywords[k]) >= 0) { setValue(fields[i], value); return; }
+          }
+        }
+      }
+      function pickCountry() {
+        var selects = document.querySelectorAll('select');
+        for (var i = 0; i < selects.length; i++) {
+          var t = labelText(selects[i]);
+          if (t.indexOf('country') < 0 && t.indexOf('국가') < 0) continue;
+          var opts = selects[i].options;
+          for (var j = 0; j < opts.length; j++) {
+            var ot = (opts[j].text + ' ' + opts[j].value).toLowerCase();
+            if (ot.indexOf('korea') >= 0 || ot.indexOf('한국') >= 0) {
+              if (selects[i].value !== opts[j].value) {
+                selects[i].value = opts[j].value;
+                selects[i].dispatchEvent(new Event('change', {bubbles: true}));
+              }
+              return;
+            }
+          }
+        }
+      }
       function run() {
-        fill(['app name', 'application name', 'name'], $appName);
-        fill(['description', 'purpose', '설명'], $description);
+        // 구체적인 칸부터 채우고, 일반적인 'name' 칸은 맨 마지막에 빈 칸만 채운다
         fill(['allowed origin', 'origin'], $origin);
         fill(['redirect'], $redirect);
+        fill(['app name', 'application name', '앱 이름'], $appName);
+        fill(['description', 'purpose', '설명'], $description);
+        fillEmpty(['company', 'organization', 'business name', '회사'], 'DriveLog');
+        fillEmpty(['website', 'homepage', 'domain', '웹사이트'], $origin);
+        fillEmpty(['name', '이름'], $appName);
+        pickCountry();
         checkScope('vehicle_device_data');
         checkScope('vehicle_location');
         checkScope('offline_access');
@@ -218,3 +311,119 @@ fun teslaDevAutofillJs(domain: String): String {
     })();
     """.trimIndent()
 }
+
+/**
+ * GitHub Pages 설정 페이지에서 main 브랜치를 고르고 Save까지 자동으로 누르는 JS.
+ * 사용자는 Branch/Save가 뭔지 몰라도 된다. best-effort이며,
+ * 실패하면 위저드의 안내 문구가 폴백이다.
+ */
+fun githubPagesAutoJs(): String = """
+(function() {
+  if (window.__dlPagesDone) return;
+  function fire(el) {
+    el.dispatchEvent(new Event('input', {bubbles: true}));
+    el.dispatchEvent(new Event('change', {bubbles: true}));
+  }
+  function clickSave() {
+    var btns = document.querySelectorAll('button, input[type=submit]');
+    for (var i = 0; i < btns.length; i++) {
+      var t = (btns[i].innerText || btns[i].value || '').trim().toLowerCase();
+      if (t === 'save' && !btns[i].disabled) {
+        btns[i].click();
+        window.__dlPagesDone = true;
+        return true;
+      }
+    }
+    return false;
+  }
+  function tryOnce() {
+    if (window.__dlPagesDone) return true;
+    // 1) 일반 <select> 브랜치 선택
+    var selects = document.querySelectorAll('select');
+    for (var i = 0; i < selects.length; i++) {
+      var opts = selects[i].options;
+      for (var j = 0; j < opts.length; j++) {
+        if (opts[j].value === 'main' || opts[j].text.trim() === 'main') {
+          if (selects[i].value !== opts[j].value) {
+            selects[i].value = opts[j].value;
+            fire(selects[i]);
+          }
+          setTimeout(clickSave, 600);
+          return true;
+        }
+      }
+    }
+    // 2) 커스텀 드롭다운: "None" 버튼을 열어 main 항목 클릭
+    var btns = document.querySelectorAll('button');
+    for (var b = 0; b < btns.length; b++) {
+      var bt = (btns[b].innerText || '').trim();
+      if (bt === 'main') { setTimeout(clickSave, 600); return true; }
+    }
+    for (var c = 0; c < btns.length; c++) {
+      var ct = (btns[c].innerText || '').trim();
+      if (ct === 'None' || ct.indexOf('Branch') >= 0) {
+        btns[c].click();
+        setTimeout(function() {
+          var items = document.querySelectorAll('button, [role=option], [role=menuitem], li, a');
+          for (var k = 0; k < items.length; k++) {
+            if ((items[k].innerText || '').trim() === 'main') {
+              items[k].click();
+              setTimeout(clickSave, 800);
+              return;
+            }
+          }
+        }, 700);
+        return true;
+      }
+    }
+    return false;
+  }
+  var tries = 0;
+  var timer = setInterval(function() {
+    if (tryOnce() || ++tries >= 8) clearInterval(timer);
+  }, 1200);
+  tryOnce();
+})();
+""".trimIndent()
+
+/**
+ * 테슬라 개발자 페이지에 표시된 두 코드(Client ID/Secret)를 읽어오는 JS.
+ * 사용자가 복사-붙여넣기를 하지 않아도 앱이 직접 찾는다.
+ * 결과는 JSON 문자열: {"id":"...","secret":"..."} (못 찾으면 빈 문자열)
+ */
+fun teslaCodesScrapeJs(): String = """
+(function() {
+  var text = document.body ? document.body.innerText : '';
+  var inputs = document.querySelectorAll('input:not([type=password]), textarea');
+  var values = [];
+  for (var i = 0; i < inputs.length; i++) {
+    if (inputs[i].value) values.push(inputs[i].value.trim());
+  }
+  var all = text + '\n' + values.join('\n');
+  var uuidRe = /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/;
+  var id = '';
+  var secret = '';
+  // 라벨 뒤에 오는 값을 우선 찾는다
+  function afterLabel(labelRe, tokenRe) {
+    var m = all.match(labelRe);
+    if (!m) return '';
+    var rest = all.substring(m.index + m[0].length, m.index + m[0].length + 300);
+    var t = rest.match(tokenRe);
+    return t ? t[0] : '';
+  }
+  id = afterLabel(/client\s*id/i, uuidRe);
+  if (!id) { var um = all.match(uuidRe); if (um) id = um[0]; }
+  secret = afterLabel(/client\s*secret/i, /[A-Za-z0-9_\-]{20,}/);
+  if (secret === id) secret = '';
+  // 라벨로 못 찾으면 입력칸 값 중 코드처럼 생긴 것을 쓴다
+  if (!secret) {
+    for (var v = 0; v < values.length; v++) {
+      var val = values[v];
+      if (val !== id && /^[A-Za-z0-9_\-]{24,}$/.test(val) && !uuidRe.test(val)) {
+        secret = val; break;
+      }
+    }
+  }
+  return JSON.stringify({id: id, secret: secret});
+})();
+""".trimIndent()

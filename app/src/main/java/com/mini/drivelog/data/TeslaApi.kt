@@ -192,7 +192,7 @@ object TeslaApi {
                 text
             }
         } catch (e: IOException) {
-            throw TeslaApiException(0, "네트워크 오류: ${e.message}")
+            throw TeslaApiException(0, "연결이 안 됐어요. 인터넷을 확인해 주세요.")
         }
     }
 
@@ -239,7 +239,7 @@ object TeslaApi {
                 if (text.isBlank()) JSONObject() else JSONObject(text)
             }
         } catch (e: IOException) {
-            throw TeslaApiException(0, "네트워크 오류: ${e.message}")
+            throw TeslaApiException(0, "연결이 안 됐어요. 인터넷을 확인해 주세요.")
         }
     }
 
@@ -251,13 +251,13 @@ object TeslaApi {
                 .ifEmpty { j.optString("message") }
         }.getOrNull().orEmpty()
         val base = when (code) {
-            400 -> "요청이 잘못됐습니다(400). 입력값을 확인하세요."
-            401 -> "인증 실패(401). Client ID/Secret 또는 토큰을 확인하세요."
-            403 -> "권한 없음(403). 개발자 앱 승인/스코프를 확인하세요."
-            404 -> "찾을 수 없음(404). 도메인/차량 정보를 확인하세요."
+            400 -> "뭔가 잘못됐어요. 다시 눌러주세요."
+            401 -> "로그인이 풀렸어요. 다시 로그인해 주세요."
+            403 -> "허용이 안 됐어요. 다시 눌러주세요."
+            404 -> "못 찾았어요. 다시 눌러주세요."
             408 -> "차량이 수면/오프라인 상태입니다(408)."
             429 -> "요청 한도 초과(429). 잠시 후 다시 시도하세요."
-            else -> "서버 오류($code)."
+            else -> "연결이 안 됐어요. 다시 눌러주세요."
         }
         return if (detail.isNotEmpty()) "$base\n$detail" else base
     }
