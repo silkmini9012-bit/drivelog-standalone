@@ -4,6 +4,7 @@ import android.Manifest
 import android.accounts.AccountManager
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.webkit.CookieManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
@@ -46,6 +47,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mini.drivelog.data.GithubApi
+import com.mini.drivelog.data.GithubWebApi
 import com.mini.drivelog.data.KeyManager
 import com.mini.drivelog.data.Prefs
 import com.mini.drivelog.data.TeslaApi
@@ -53,7 +55,6 @@ import com.mini.drivelog.data.VehicleInfo
 import com.mini.drivelog.service.PollService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import java.security.SecureRandom
 
 // 화면 순서 (화면 하나에 큰 버튼 하나)
@@ -443,7 +444,10 @@ fun WizardScreen(onDone: () -> Unit) {
                 }
             } else null,
             onGithubUsername = if (task.detectGithub) { name ->
-                // 이름 찾음: 저장하고 웹 화면을 닫은 뒤 자동으로 다음 단계로
+                // 이름 찾음: 저장하고 웹 화면을 닫은 뒤 자동으로 다음 단계로.
+                // 로그인 쿠키를 먼저 flush해야 저장소/파일 단계의 직접 POST가
+                // 같은 세션을 쓸 수 있다.
+                CookieManager.getInstance().flush()
                 username.value = name.lowercase()
                 Prefs.domain = "${name.lowercase()}.github.io"
                 foundName = name
@@ -514,11 +518,14 @@ fun WizardScreen(onDone: () -> Unit) {
      * 파일은 존재가 아니라 내용까지 비교한다 (재설치 시 옛 공개키 파일이 남아
      * 있으면 존재 확인만으로는 영원히 막히기 때문이다).
      * - 이미 맞으면 열지 않고 "이미 올라가 있어요 ✅" 후 자동 진행
-     * - 없거나 내용이 다르면 약 1초 뒤 웹 화면을 자동으로 연다
-     * - 내용이 다르면(MISMATCH) 편집 페이지로 열어 내용을 교체한다
+     * - 없거나 내용이 다르면 로그인 쿠키로 웹 폼 POST를 직접 보내
+     *   웹 화면 없이 조용히 처리한다 (GithubWebApi)
+     * - 직접 POST가 실패할 때만 기존 웹 화면을 자동으로 연다 (폴백)
+     * - 내용이 다르면(MISMATCH) update POST, 없으면 create POST
      * - 수동으로 닫고 돌아오면 자동으로 다시 열지 않고 큰 버튼을 보여준다
      * - 앱을 껐다 켜서 중간 단계로 돌아와도 끝난 단계는 건너뜀
      * 확인 간격은 파일(raw) 20초/저장소(api) 30초, 제한 시 60초.
+     * POST 성공 직후에는 반영 확인을 3초 간격으로 빠르게 한다.
      * 자동 확인이 막혀도 직접 넘어가는 큰 버튼을 항상 보여준다.
      */
     @Composable
@@ -529,16 +536,22 @@ fun WizardScreen(onDone: () -> Unit) {
         newTask: WebTask,
         editTask: WebTask? = null,
         next: Int,
-        intervalMs: Long = 20_000L
+        intervalMs: Long = 20_000L,
+        // 웹 화면 없이 직접 POST로 처리하는 동작. 현재 확인 결과를 받아
+        // 성공 여부를 돌려준다. null이면 기존 웹 화면 흐름만 쓴다.
+        webAction: (suspend (GithubApi.Check) -> Boolean)? = null
     ) {
         val step = screen
         var lastCheck by remember(checkKey) {
             mutableStateOf(verifiedChecks[step])
         }
         // 이전 진입에서 남은 결과가 아니라 이번 진입에서 새로 확인한
-        // 결과일 때만 자동 열기를 시작한다.
+        // 결과일 때만 자동 동작을 시작한다.
         var checkFresh by remember(checkKey) { mutableStateOf(false) }
         var checkSlow by remember(checkKey) { mutableStateOf(false) }
+        // 직접 POST 상태: idle → running → succeeded/failed.
+        // failed일 때만 웹 화면 폴백을 연다.
+        var webActionState by remember(checkKey) { mutableStateOf("idle") }
         LaunchedEffect(checkKey) {
             var doneStreak = 0
             while (true) {
@@ -560,7 +573,12 @@ fun WizardScreen(onDone: () -> Unit) {
                 }
                 doneStreak = 0
                 delay(
-                    if (result == GithubApi.Check.RATE_LIMITED) 60_000L else intervalMs
+                    when {
+                        result == GithubApi.Check.RATE_LIMITED -> 60_000L
+                        // 직접 POST 성공 직후에는 반영을 빠르게 확인한다
+                        webActionState == "succeeded" -> 3_000L
+                        else -> intervalMs
+                    }
                 )
             }
         }
@@ -568,14 +586,42 @@ fun WizardScreen(onDone: () -> Unit) {
             delay(3000)
             if (verifiedChecks[step] == null) checkSlow = true
         }
+        // 웹 화면을 열기 전에 로그인 쿠키로 직접 POST를 먼저 시도한다.
+        // 단계 진입당 한 번만. 성공하면 위 확인 루프가 실제 반영을
+        // 검증한 뒤에만 다음 단계로 간다. 실패하면 웹 화면 폴백.
+        LaunchedEffect(checkKey, lastCheck, checkFresh) {
+            if (webAction == null || !checkFresh) return@LaunchedEffect
+            if (webActionState != "idle") return@LaunchedEffect
+            val current = lastCheck
+            if (current != GithubApi.Check.NOT_DONE &&
+                current != GithubApi.Check.MISMATCH
+            ) return@LaunchedEffect
+            if (returnedFrom == step) return@LaunchedEffect
+            webActionState = "running"
+            val ok = runCatching { webAction(current) }.getOrDefault(false)
+            webActionState = if (ok) "succeeded" else "failed"
+        }
+        // POST는 성공했는데 90초가 지나도 반영 확인이 안 되면
+        // 웹 화면 폴백으로 넘긴다 (영원히 기다리지 않기 위함).
+        LaunchedEffect(checkKey, webActionState) {
+            if (webActionState != "succeeded") return@LaunchedEffect
+            delay(90_000)
+            if (webActionState == "succeeded" &&
+                verifiedChecks[step] != GithubApi.Check.DONE
+            ) {
+                webActionState = "failed"
+            }
+        }
         val task = if (lastCheck == GithubApi.Check.MISMATCH && editTask != null) {
             editTask
         } else {
             newTask
         }
+        // 웹 화면은 직접 POST가 없거나 실패했을 때만 자동으로 연다.
         val shouldAutoOpen = checkFresh &&
             (lastCheck == GithubApi.Check.NOT_DONE ||
                 lastCheck == GithubApi.Check.MISMATCH) &&
+            (webAction == null || webActionState == "failed") &&
             returnedFrom != step &&
             autoOpenAttemptedSteps[step] != true
         LaunchedEffect(checkKey, lastCheck, shouldAutoOpen) {
@@ -600,6 +646,12 @@ fun WizardScreen(onDone: () -> Unit) {
                 Spacer(Modifier.height(8.dp))
                 CircularProgressIndicator(modifier = Modifier.size(48.dp))
                 Explain("확인하고 있어요…")
+            }
+            webActionState == "running" || webActionState == "succeeded" -> {
+                // 웹 화면 없이 앱이 직접 처리 중. 반영 확인까지 여기서 기다린다.
+                Spacer(Modifier.height(8.dp))
+                CircularProgressIndicator(modifier = Modifier.size(48.dp))
+                Explain("자동으로 하고 있어요…")
             }
             shouldAutoOpen -> {
                 if (lastCheck == GithubApi.Check.MISMATCH) {
@@ -841,7 +893,9 @@ fun WizardScreen(onDone: () -> Unit) {
                         manualFailMessage = "아직 안 만들어졌어요. 초록색 버튼을 눌러주세요"
                     ),
                     next = 4,
-                    intervalMs = 30_000L
+                    intervalMs = 30_000L,
+                    // 웹 화면 없이 로그인 쿠키로 저장소를 직접 만든다
+                    webAction = { GithubWebApi.createRepo(context, user).success }
                 )
             }
 
@@ -908,7 +962,16 @@ fun WizardScreen(onDone: () -> Unit) {
                         verifyNext = screen + 1,
                         editorContent = content
                     ),
-                    next = screen + 1
+                    next = screen + 1,
+                    // 웹 화면 없이 로그인 쿠키로 파일을 직접 올린다.
+                    // 내용이 다르면 교체(update), 없으면 생성(create).
+                    webAction = { current ->
+                        if (current == GithubApi.Check.MISMATCH) {
+                            GithubWebApi.updateFile(context, user, filename, content).success
+                        } else {
+                            GithubWebApi.createFile(context, user, filename, content).success
+                        }
+                    }
                 )
             }
 
@@ -942,8 +1005,10 @@ fun WizardScreen(onDone: () -> Unit) {
                         checking = true
                     }
                 }
-                // 들어오자마자 이미 켜져 있는지 최대 3초만 확인한다.
-                // 켜져 있으면 바로 다음으로, 아니면 설정 페이지를 자동으로 연다.
+                // 사용자 사이트(<이름>.github.io)는 main 브랜치에서 자동으로
+                // 게시되므로 이 단계는 확인 전용이다. 파일 반영/게시까지
+                // 최대 약 2분간 확인만 하고, 그래도 안 뜨면 그때만
+                // 설정 페이지를 폴백으로 연다.
                 // 수동으로 닫고 돌아온 경우에는 다시 자동으로 열지 않는다.
                 LaunchedEffect(Unit) {
                     if (returnedFrom == screen ||
@@ -954,7 +1019,6 @@ fun WizardScreen(onDone: () -> Unit) {
                         return@LaunchedEffect
                     }
                     pagesPrechecking = true
-                    // 히스테리시스: 살아 있음이 연속 2회 확인돼야 넘어간다
                     suspend fun pagesLiveOnce(): Boolean = runCatching {
                         val fetched = TeslaApi.fetchText(
                             "https://${Prefs.domain}/.well-known/appspecific/com.tesla.3p.public-key.pem"
@@ -966,12 +1030,25 @@ fun WizardScreen(onDone: () -> Unit) {
                             KeyManager.normalizePem(Prefs.publicKeyPem) &&
                             callbackPage.contains("drivelog://auth-callback")
                     }.getOrDefault(false)
-                    val live = withTimeoutOrNull(6000) {
-                        pagesLiveOnce() && run {
-                            delay(1500)
-                            pagesLiveOnce()
+                    // 히스테리시스: 살아 있음이 연속 2회 확인돼야 넘어간다
+                    var liveStreak = 0
+                    var live = false
+                    for (attempt in 1..12) {
+                        if (screen != 7 || webTask != null) {
+                            pagesPrechecking = false
+                            return@LaunchedEffect
                         }
-                    } == true
+                        if (pagesLiveOnce()) {
+                            if (++liveStreak >= 2) {
+                                live = true
+                                break
+                            }
+                            delay(2000)
+                        } else {
+                            liveStreak = 0
+                            if (attempt < 12) delay(10_000)
+                        }
+                    }
                     pagesPrechecking = false
                     if (live) {
                         go(8)
