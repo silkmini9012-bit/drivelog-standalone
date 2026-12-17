@@ -116,8 +116,6 @@ object GithubWebApi {
             .build()
         return client.newCall(request).execute().use { response ->
             storeCookies(response)
-            // 422면 토큰이 낡았을 수 있다. 캐시를 버려 다음 시도가 새로 받게 한다.
-            if (response.code == 422) cachedCsrf = null
             Page(
                 response.code,
                 response.header("Location"),
@@ -140,30 +138,74 @@ object GithubWebApi {
      * 실패 진단용 응답 요약. 스크린샷으로 원인을 볼 수 있게 상태 코드와
      * 본문 앞부분을 남기되, 토큰/쿠키 같은 비밀 값은 절대 보여주지 않는다.
      */
-    private fun snippet(body: String): String {
-        var text = body
+    /** 토큰/세션으로 보이는 값을 진단 문자열에서 지운다. */
+    private fun maskSecrets(text: String): String {
+        var masked = text
         // CSRF/인증 토큰 값 제거 (meta, input, JSON 형태 모두)
-        text = text.replace(
+        masked = masked.replace(
             Regex("""(?i)(csrf-token["'][^>]*content=["'])[^"']+"""), "$1<hidden>"
         )
-        text = text.replace(
+        masked = masked.replace(
             Regex("""(?i)(authenticity_token["'][^>]*value=["'])[^"']+"""), "$1<hidden>"
         )
-        text = text.replace(
+        masked = masked.replace(
             Regex("""(?i)("(?:csrf|csrfToken|csrf_token|authenticity_token|token|session|cookie)"\s*:\s*")[^"]+"""),
             "$1<hidden>"
         )
-        text = text.replace(
+        masked = masked.replace(
             Regex("""(?i)(data-csrf=["'])[^"']+"""), "$1<hidden>"
         )
         // 긴 hex/base64 덩어리(토큰·세션으로 보이는 값) 제거
-        text = text.replace(Regex("""[0-9a-fA-F]{32,}"""), "<hidden>")
-        text = text.replace(Regex("""[A-Za-z0-9+/=_-]{40,}"""), "<hidden>")
-        return text.replace(Regex("""\s+"""), " ").trim().take(200)
+        masked = masked.replace(Regex("""[0-9a-fA-F]{32,}"""), "<hidden>")
+        masked = masked.replace(Regex("""[A-Za-z0-9+/=_-]{40,}"""), "<hidden>")
+        return masked
     }
 
-    private fun failure(page: Page): Result =
-        Result(false, "${page.code} ${snippet(page.body)}".trim())
+    private fun snippet(body: String): String =
+        maskSecrets(body).replace(Regex("""\s+"""), " ").trim().take(200)
+
+    private fun cleanHtmlText(html: String): String =
+        maskSecrets(html)
+            .replace(Regex("""<[^>]+>"""), " ")
+            .replace("&amp;", "&")
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#39;", "'")
+            .replace("&nbsp;", " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+
+    private val TITLE_PATTERN = Regex(
+        """<title[^>]*>(.*?)</title>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
+
+    // flash/error 계열 클래스가 붙은 요소의 안쪽 텍스트
+    private val ERROR_TEXT_PATTERN = Regex(
+        """class=["'][^"']*(?:flash|error)[^"']*["'][^>]*>(.*?)</(?:div|p|span|li)>""",
+        setOf(RegexOption.IGNORE_CASE, RegexOption.DOT_MATCHES_ALL)
+    )
+
+    /**
+     * 실패 진단용 응답 요약. 원본 HTML 머리말 대신 <title>과
+     * flash/error 문구만 뽑아 스크린샷에서 거절 이유가 바로 보이게 한다.
+     * 둘 다 없으면 기존처럼 본문 앞부분을 남긴다. 비밀 값은 지운다.
+     */
+    private fun failure(page: Page): Result {
+        val title = TITLE_PATTERN.find(page.body)
+            ?.groupValues?.get(1)?.let { cleanHtmlText(it) }.orEmpty()
+        val errorText = ERROR_TEXT_PATTERN.findAll(page.body)
+            .map { cleanHtmlText(it.groupValues[1]) }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .joinToString(" / ")
+        val detail = listOf(title, errorText)
+            .filter { it.isNotEmpty() }
+            .joinToString(" — ")
+            .ifEmpty { snippet(page.body) }
+        return Result(false, "${page.code} $detail".trim().take(220))
+    }
 
     // ------------------------------------------------------------------
     // CSRF 토큰 파싱
@@ -202,32 +244,24 @@ object GithubWebApi {
             ?: AUTH_TOKEN_INPUT_REVERSED.find(html)?.groupValues?.get(1)
             ?: CSRF_DATA_ATTR.find(html)?.groupValues?.get(1)
 
-    // 세션 동안 재사용한다. 422가 나면 낡은 토큰으로 보고 새로 받는다.
-    @Volatile
-    private var cachedCsrf: String? = null
-
     /**
-     * 후보 페이지를 순서대로 받아 CSRF 토큰을 꺼낸다.
-     * 실기기에서 편집 페이지에서만 토큰을 못 찾는 경우(csrf-missing)가 있어
-     * 저장소 첫 화면 → 편집/폼 페이지 → github.com 첫 화면 순으로 시도한다.
-     * 캐시가 있으면 먼저 쓰고, forceRefresh면 캐시를 버리고 다시 받는다.
+     * GitHub authenticity 토큰은 폼/액션 단위로 묶여 있다(scope).
+     * 다른 페이지(저장소 첫 화면 등)에서 받은 토큰을 재사용하면
+     * create/update POST가 422로 거절된다. 그래서 토큰은 캐시하지 않고,
+     * 매번 제출할 폼 페이지 그 자체에서만 꺼낸다.
      */
-    private fun fetchCsrf(
-        context: Context,
-        candidateUrls: List<String>,
-        forceRefresh: Boolean = false
-    ): String? {
-        if (!forceRefresh) cachedCsrf?.let { return it }
-        if (forceRefresh) cachedCsrf = null
-        for (url in candidateUrls) {
-            val page = get(context, url)
-            if (page.code != 200) continue
-            val token = parseCsrf(page.body) ?: continue
-            cachedCsrf = token
-            return token
-        }
-        return null
+    private class FormPage(val page: Page, val csrf: String?)
+
+    /** 폼 페이지를 받아 그 페이지의 CSRF 토큰만 꺼낸다. */
+    private fun fetchFormPage(context: Context, formUrl: String): FormPage {
+        val page = get(context, formUrl)
+        val csrf = if (page.code == 200) parseCsrf(page.body) else null
+        return FormPage(page, csrf)
     }
+
+    /** 토큰을 못 찾았을 때 어느 폼 페이지였는지 진단에 남긴다. */
+    private fun csrfMissing(formUrl: String): Result =
+        Result(false, "csrf-missing:${formUrl.removePrefix(BASE)}")
 
     private fun encodePath(path: String): String =
         path.split('/').joinToString("/") { Uri.encode(it) }
@@ -240,11 +274,10 @@ object GithubWebApi {
         withContext(Dispatchers.IO) {
             val repo = "$username.github.io"
             runCatching {
-                val formUrl = "$BASE/new?name=${Uri.encode(repo)}&visibility=public"
-                val csrf = fetchCsrf(
-                    context,
-                    listOf("$BASE/$username/$repo", formUrl, "$BASE/")
-                ) ?: return@runCatching Result(false, "csrf-missing")
+                // 토큰은 저장소 만들기 폼 페이지(/new)에서만 꺼낸다.
+                val formUrl = "$BASE/new"
+                val csrf = fetchFormPage(context, formUrl).csrf
+                    ?: return@runCatching csrfMissing(formUrl)
                 val page = postForm(
                     context = context,
                     url = "$BASE/repositories",
@@ -288,11 +321,10 @@ object GithubWebApi {
     ): Result = withContext(Dispatchers.IO) {
         val repo = "$username.github.io"
         runCatching {
+            // 토큰은 새 파일 폼 페이지에서만 꺼낸다.
             val formUrl = "$BASE/$username/$repo/new/main?filename=${Uri.encode(path)}"
-            val csrf = fetchCsrf(
-                context,
-                listOf("$BASE/$username/$repo", formUrl, "$BASE/")
-            ) ?: return@runCatching Result(false, "csrf-missing")
+            val csrf = fetchFormPage(context, formUrl).csrf
+                ?: return@runCatching csrfMissing(formUrl)
             val page = postForm(
                 context = context,
                 url = "$BASE/$username/$repo/create/main/${encodePath(path)}",
@@ -390,27 +422,15 @@ object GithubWebApi {
         val repo = "$username.github.io"
         val editUrl = "$BASE/$username/$repo/edit/main/${encodePath(path)}"
         var lastFailure = Result(false, "update-not-tried")
-        // 422면 CSRF와 sha가 낡았을 수 있어 둘 다 새로 받아 한 번 더 시도한다.
+        // 422면 토큰/sha가 낡았을 수 있어 편집 페이지를 다시 받아 재시도한다.
         repeat(2) { attempt ->
-            val page = get(context, editUrl)
+            // 토큰은 편집 폼 페이지 그 자체에서만 꺼낸다 (캐시/타 페이지 금지).
+            val form = fetchFormPage(context, editUrl)
+            val page = form.page
             if (page.code != 200) {
-                return Result(false, "${page.code} edit ${snippet(page.body)}".trim())
+                return failure(page)
             }
-            // 편집 페이지에서 토큰을 못 찾으면 저장소 첫 화면/첫 화면에서 찾는다.
-            // 재시도(attempt>0)에서는 캐시를 버리고 새로 받는다.
-            val csrf = if (attempt > 0) {
-                fetchCsrf(
-                    context,
-                    listOf("$BASE/$username/$repo", editUrl, "$BASE/"),
-                    forceRefresh = true
-                )
-            } else {
-                parseCsrf(page.body)?.also { cachedCsrf = it }
-                    ?: fetchCsrf(
-                        context,
-                        listOf("$BASE/$username/$repo", editUrl, "$BASE/")
-                    )
-            } ?: return Result(false, "csrf-missing")
+            val csrf = form.csrf ?: return csrfMissing(editUrl)
             // sha는 API를 우선하고, 안 되면 편집 페이지 HTML에서 찾는다.
             val sha = fetchFileShaViaApi(username, path)
                 ?: SHA_PATTERNS.firstNotNullOfOrNull { pattern ->
