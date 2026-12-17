@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -94,6 +95,18 @@ private fun Explain(text: String) {
 private fun SecondaryButton(text: String, onClick: () -> Unit) {
     TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth().height(56.dp)) {
         Text(text, fontSize = 18.sp)
+    }
+}
+
+/** 큰 버튼 다음으로 중요한 선택지 (예: 비밀번호를 모르겠어요). */
+@Composable
+private fun MediumButton(text: String, onClick: () -> Unit) {
+    OutlinedButton(
+        onClick = onClick,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
+        modifier = Modifier.fillMaxWidth().height(64.dp)
+    ) {
+        Text(text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -291,22 +304,31 @@ fun WizardScreen(onDone: () -> Unit) {
                     }
                     SecondaryButton("로그인으로 자동으로 찾기") { manualInput = false }
                 } else {
-                    Explain("버튼을 누르면 GitHub 페이지가 열려요.\n로그인만 하면 이름은 자동으로 알아내요.")
+                    Explain("GitHub은 구글 로그인이 없어요.\n이메일과 비밀번호로 로그인해요.\n로그인만 하면 이름은 자동으로 알아내요.")
                     Spacer(Modifier.height(16.dp))
                     PrimaryButton(
                         if (returnedFrom == screen) "👉 다시 열기" else "👉 GitHub 열기"
                     ) {
                         webTask = WebTask(
                             "GitHub 로그인하기",
-                            "로그인만 하세요. 이름은 자동으로 찾아요.",
+                            "이메일과 비밀번호로 로그인하세요. 구글 로그인은 없어요.",
                             "https://github.com/login",
+                            detectGithub = true
+                        )
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    MediumButton("비밀번호를 모르겠어요") {
+                        webTask = WebTask(
+                            "비밀번호 새로 만들기",
+                            "이메일을 적고 보내면 메일이 와요. 메일 속 링크를 눌러 새 비밀번호를 만드세요.",
+                            "https://github.com/password_reset",
                             detectGithub = true
                         )
                     }
                     SecondaryButton("GitHub 계정이 없어요") {
                         webTask = WebTask(
                             "GitHub 가입하기",
-                            "가입만 하세요. 이름은 자동으로 찾아요.",
+                            "이메일과 비밀번호로 가입하세요. 구글 가입은 없어요.",
                             "https://github.com/signup",
                             detectGithub = true
                         )
