@@ -48,6 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mini.drivelog.data.GithubApi
+import com.mini.drivelog.data.GithubDeviceApi
 import com.mini.drivelog.data.GithubJsApi
 import com.mini.drivelog.data.GithubWebApi
 import com.mini.drivelog.data.KeyManager
@@ -229,7 +230,13 @@ fun WizardScreen(onDone: () -> Unit) {
         }
     }
 
-    val username = remember { mutableStateOf(Prefs.domain.removeSuffix(".github.io")) }
+    val username = remember {
+        mutableStateOf(
+            Prefs.githubUsername.ifBlank {
+                Prefs.domain.removeSuffix(".github.io")
+            }
+        )
+    }
     val user = username.value.trim().lowercase()
     val domain = "$user.github.io"
     val repo = domain
@@ -833,6 +840,21 @@ fun WizardScreen(onDone: () -> Unit) {
             2 -> {
                 StepHeader(3, TOTAL_SCREENS, "GitHub 로그인하기", "")
                 var manualInput by remember { mutableStateOf(false) }
+                // 디바이스 코드 방식이 안 될 때만 옛 WebView 로그인으로 폴백
+                var deviceFallback by remember { mutableStateOf(false) }
+                // 이미 토큰이 있으면 로그인 없이 이름만 확인하고 넘어간다
+                LaunchedEffect(Unit) {
+                    if (GithubDeviceApi.hasToken() && foundName == null) {
+                        val name = username.value.ifBlank {
+                            GithubDeviceApi.fetchUsername()
+                        }
+                        if (name.isNotBlank() && screen == 2) {
+                            username.value = name
+                            Prefs.domain = "$name.github.io"
+                            foundName = name
+                        }
+                    }
+                }
                 val found = foundName
                 if (found != null) {
                     // 이름 찾음: 잠깐 보여주고 자동으로 다음 단계로.
@@ -869,6 +891,91 @@ fun WizardScreen(onDone: () -> Unit) {
                         go(3)
                     }
                     SecondaryButton("로그인으로 자동으로 찾기") { manualInput = false }
+                } else if (GithubDeviceApi.isConfigured && !deviceFallback &&
+                    !GithubDeviceApi.hasToken()
+                ) {
+                    // 주 경로: 크롬에서 구글 로그인 + 짧은 코드 입력.
+                    // 허용하면 토큰을 받아 이후 단계는 전부 자동으로 한다.
+                    var deviceCode by remember {
+                        mutableStateOf<GithubDeviceApi.DeviceCode?>(null)
+                    }
+                    var deviceError by remember { mutableStateOf("") }
+                    var deviceRetry by remember { mutableIntStateOf(0) }
+                    LaunchedEffect(deviceRetry) {
+                        deviceCode = null
+                        deviceError = ""
+                        val result = GithubDeviceApi.requestDeviceCode()
+                        if (result.code != null) {
+                            deviceCode = result.code
+                        } else {
+                            deviceError = "코드를 못 받았어요.\n다시 눌러주세요."
+                        }
+                    }
+                    val code = deviceCode
+                    if (code != null) {
+                        // 크롬에 가 있는 동안에도 뒤에서 계속 확인한다
+                        LaunchedEffect(code) {
+                            val result = GithubDeviceApi.pollForToken(code)
+                            if (result.success) {
+                                val name = Prefs.githubUsername
+                                if (name.isNotBlank()) {
+                                    username.value = name
+                                    Prefs.domain = "$name.github.io"
+                                    foundName = name
+                                } else {
+                                    deviceError = "로그인이 안 됐어요.\n다시 해주세요."
+                                }
+                            } else {
+                                deviceError = when (result.detail) {
+                                    "expired" ->
+                                        "코드가 만료됐어요.\n새 코드를 받아주세요."
+                                    "denied" ->
+                                        "허용이 안 됐어요.\n다시 해주세요."
+                                    else -> "로그인이 안 됐어요.\n다시 해주세요."
+                                }
+                            }
+                        }
+                    }
+                    when {
+                        deviceError.isNotEmpty() -> {
+                            Explain(deviceError)
+                            Spacer(Modifier.height(16.dp))
+                            PrimaryButton("👉 새 코드 받기") { deviceRetry++ }
+                        }
+                        code != null -> {
+                            Explain("크롬에서 구글 로그인하고\n이 코드를 입력하세요")
+                            Text(
+                                code.userCode,
+                                fontSize = 44.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 4.sp,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.fillMaxWidth()
+                                    .padding(vertical = 12.dp)
+                            )
+                            Spacer(Modifier.height(8.dp))
+                            PrimaryButton("👉 크롬 열기") {
+                                openChromeCustomTab(context, code.verificationUri)
+                            }
+                            Spacer(Modifier.height(16.dp))
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Explain("입력하고 허용하면\n앱이 자동으로 이어서 해요…")
+                        }
+                        else -> {
+                            Spacer(Modifier.height(24.dp))
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(56.dp)
+                            )
+                            Explain("코드를 받고 있어요…")
+                        }
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    SecondaryButton("다른 방법으로 로그인할게요") {
+                        deviceFallback = true
+                    }
+                    SecondaryButton("이름을 직접 적을게요") { manualInput = true }
                 } else {
                     // 폰에 등록된 구글 계정을 먼저 고르게 한다.
                     // WebView는 크롬 프로필을 불러올 수 없어서, 고른 이메일을
@@ -999,15 +1106,25 @@ fun WizardScreen(onDone: () -> Unit) {
                     // 주 경로: 페이지 내부 JS fetch. 실패하면 OkHttp POST,
                     // 그래도 안 되면 크롬 폴백 안내가 뜬다.
                     webAction = {
-                        val js = GithubJsApi.createRepo(context, user)
-                        if (js.success) {
-                            js
+                        // 주 경로: API 토큰으로 자동 생성. 실패할 때만 웹 폴백.
+                        val api = if (GithubDeviceApi.hasToken()) {
+                            GithubDeviceApi.ensureRepo(user)
+                        } else null
+                        if (api?.success == true) {
+                            api
                         } else {
-                            val http = GithubWebApi.createRepo(context, user)
-                            if (http.success) http
-                            else GithubWebApi.Result(
-                                false, "js:${js.detail} http:${http.detail}"
-                            )
+                            val js = GithubJsApi.createRepo(context, user)
+                            if (js.success) {
+                                js
+                            } else {
+                                val http = GithubWebApi.createRepo(context, user)
+                                if (http.success) http
+                                else GithubWebApi.Result(
+                                    false,
+                                    "api:${api?.detail ?: "no-token"} " +
+                                        "js:${js.detail} http:${http.detail}"
+                                )
+                            }
                         }
                     },
                     chromeGuideText =
@@ -1083,6 +1200,13 @@ fun WizardScreen(onDone: () -> Unit) {
                     // 그래도 안 되면 크롬 폴백 안내가 뜬다.
                     // 내용이 다르면 교체(update), 없으면 생성(create).
                     webAction = { current ->
+                        // 주 경로: API 토큰으로 자동 업로드/교체.
+                        val api = if (GithubDeviceApi.hasToken()) {
+                            GithubDeviceApi.putFile(user, filename, content)
+                        } else null
+                        if (api?.success == true) {
+                            api
+                        } else {
                         val mismatch = current == GithubApi.Check.MISMATCH
                         val js = if (mismatch) {
                             GithubJsApi.updateFile(context, user, filename, content)
@@ -1099,8 +1223,11 @@ fun WizardScreen(onDone: () -> Unit) {
                             }
                             if (http.success) http
                             else GithubWebApi.Result(
-                                false, "js:${js.detail} http:${http.detail}"
+                                false,
+                                "api:${api?.detail ?: "no-token"} " +
+                                    "js:${js.detail} http:${http.detail}"
                             )
+                        }
                         }
                     }
                 )
@@ -1168,6 +1295,10 @@ fun WizardScreen(onDone: () -> Unit) {
                         return@LaunchedEffect
                     }
                     pagesPrechecking = true
+                    // 토큰이 있으면 Pages 켜기도 API로 자동으로 한다 (409=이미 켜짐)
+                    if (GithubDeviceApi.hasToken()) {
+                        runCatching { GithubDeviceApi.enablePages(user) }
+                    }
                     suspend fun pagesLiveOnce(): Boolean = runCatching {
                         val fetched = TeslaApi.fetchText(
                             "https://${Prefs.domain}/.well-known/appspecific/com.tesla.3p.public-key.pem"
@@ -1254,6 +1385,9 @@ fun WizardScreen(onDone: () -> Unit) {
                 }
                 LaunchedEffect(checking) {
                     if (!checking) return@LaunchedEffect
+                    if (GithubDeviceApi.hasToken()) {
+                        runCatching { GithubDeviceApi.enablePages(user) }
+                    }
                     // Pages 반영이 늦을 수 있어 약 1분간 자동으로 다시 확인한다.
                     // 히스테리시스: 성공이 연속 2회 확인돼야 넘어간다.
                     var ok = false

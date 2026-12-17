@@ -93,6 +93,16 @@ object Prefs {
             secure.edit().putString("client_secret", v.trim()).apply()
         }
 
+    /** GitHub OAuth 토큰 (Device Flow). 저장소/파일/Pages 자동화에만 쓴다. */
+    var githubToken: String
+        get() = secure.getString("github_token", "") ?: ""
+        set(v) = secure.edit().putString("github_token", v).apply()
+
+    /** GitHub 사용자 이름 (토큰으로 자동 감지). 비밀값이 아니다. */
+    var githubUsername: String
+        get() = plain.getString("github_username", "") ?: ""
+        set(v) = plain.edit().putString("github_username", v.trim().lowercase()).apply()
+
     var accessToken: String
         get() = secure.getString("access_token", "") ?: ""
         set(v) = secure.edit().putString("access_token", v).apply()

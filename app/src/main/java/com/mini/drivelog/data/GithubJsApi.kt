@@ -35,6 +35,28 @@ object GithubJsApi {
     private const val BASE = "https://github.com"
     private const val TIMEOUT_MS = 30_000L
 
+    /** 진단 문자열에서 토큰/세션으로 보이는 값을 지운다 (GithubWebApi와 같은 규칙). */
+    private fun maskForDiagnostic(text: String): String {
+        var masked = text
+        masked = masked.replace(
+            Regex("""(?i)(csrf-token["'][^>]*content=["'])[^"']+"""), "$1<hidden>"
+        )
+        masked = masked.replace(
+            Regex("""(?i)(authenticity_token["'][^>]*value=["'])[^"']+"""), "$1<hidden>"
+        )
+        masked = masked.replace(
+            Regex("""(?i)("(?:csrf|csrfToken|csrf_token|authenticity_token|token|session|cookie)"\s*:\s*")[^"]+"""),
+            "$1<hidden>"
+        )
+        masked = masked.replace(
+            Regex("""(?i)(data-csrf=["'])[^"']+"""), "$1<hidden>"
+        )
+        // 긴 hex/base64 덩어리(토큰·세션으로 보이는 값) 제거
+        masked = masked.replace(Regex("""[0-9a-fA-F]{32,}"""), "<hidden>")
+        masked = masked.replace(Regex("""[A-Za-z0-9+/=_-]{40,}"""), "<hidden>")
+        return masked.replace(Regex("""\s+"""), " ").trim()
+    }
+
     private fun encodePath(path: String): String =
         path.split('/').joinToString("/") { Uri.encode(it) }
 
@@ -242,7 +264,7 @@ object GithubJsApi {
         val detail = obj.optString("detail").trim()
         if (detail.isNotEmpty()) {
             // csrf-missing / sha-missing / login-required 등
-            return GithubWebApi.Result(false, GithubWebApi.maskForDiagnostic(detail))
+            return GithubWebApi.Result(false, maskForDiagnostic(detail))
         }
         val status = obj.optInt("status", 0)
         val finalUrl = obj.optString("url")
@@ -264,7 +286,7 @@ object GithubJsApi {
             .ifEmpty { finalPath }
         return GithubWebApi.Result(
             false,
-            GithubWebApi.maskForDiagnostic("$status $summary").take(220)
+            maskForDiagnostic("$status $summary").take(220)
         )
     }
 
