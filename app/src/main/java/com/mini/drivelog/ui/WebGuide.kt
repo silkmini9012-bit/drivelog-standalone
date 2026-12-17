@@ -195,6 +195,22 @@ fun WebGuideScreen(
             )
         }
         if (bigText.isNotEmpty()) BigInstruction(bigText, bigHandsOn)
+        if (teslaGuide) {
+            TextButton(
+                onClick = {
+                    webView.evaluateJavascript(PAGE_OUTLINE_JS) { raw ->
+                        val outline = runCatching {
+                            org.json.JSONTokener(raw).nextValue() as? String
+                        }.getOrNull().orEmpty()
+                        val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE)
+                            as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("화면 정보", outline))
+                        android.widget.Toast.makeText(context, "복사했어요. 대화창에 붙여넣어 보내주세요", android.widget.Toast.LENGTH_LONG).show()
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(40.dp)
+            ) { Text("📋 막히면: 화면 정보 복사 (붙여넣어 보내주세요)", fontSize = 15.sp) }
+        }
         if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
 
         val webView = remember {
@@ -638,7 +654,7 @@ fun WebGuideScreen(
                             "loading" -> "잠시만 기다려 주세요…" to false
                             else -> "" to false
                         }
-                        if (!(kind == "other" && currentUrl.contains("/dashboard"))) {
+                        if (!(kind == "other" && (teslaAppName != null || currentUrl.contains("/dashboard")))) {
                             bigText = text
                             bigHandsOn = handsOn
                         }
@@ -682,9 +698,9 @@ fun WebGuideScreen(
                             }
                             "error" -> {
                                 guideText = "화면 읽기 오류: " + obj?.optString("msg").orEmpty()
-                                null to false
+                                "화면을 읽지 못했어요.\n아래 '📋 화면 정보 복사'를 눌러 보내주세요" to true
                             }
-                            else -> null to false
+                            else -> "잠시만요… 화면을 읽고 있어요" to false
                         }
                         if (text != null) {
                             bigText = text
@@ -1557,9 +1573,10 @@ fun teslaDashJs(appName: String, domain: String): String = """
     el.dispatchEvent(new Event('input', {bubbles: true}));
     el.dispatchEvent(new Event('change', {bubbles: true}));
   }
-  if (!document.body || location.pathname.indexOf('/dashboard') !== 0) return plain('wait');
+  if (!document.body) return plain('wait');
   var text = (document.body.innerText || '').toLowerCase();
   if (text.indexOf(name) < 0) {
+    if (location.pathname.indexOf('dashboard') < 0) return plain('wait');
     return plain(document.readyState === 'complete' && document.querySelectorAll('button').length > 3 ? 'none' : 'wait');
   }
 
@@ -1633,5 +1650,42 @@ fun teslaDashJs(appName: String, domain: String): String = """
   }
   return plain('wait');
 } catch (err) { return JSON.stringify({kind: 'error', msg: String(err && err.message || err).slice(0, 80)}); }
+})();
+"""
+
+
+/**
+ * 지금 화면의 주소와 구조(태그·글자·역할)를 짧게 요약한다. 비밀 값은 지운다.
+ * 사용자가 붙여넣어 보내주면 실제 화면 구조를 보고 정확히 고칠 수 있다.
+ */
+private const val PAGE_OUTLINE_JS = """
+(function() {
+  var out = [location.href];
+  function vis(e) { var r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }
+  function walk(e, depth) {
+    if (out.length > 400 || depth > 25) return;
+    for (var i = 0; i < e.children.length; i++) {
+      var c = e.children[i];
+      if (/^(SCRIPT|STYLE|NOSCRIPT|PATH|DEFS)$/.test(c.tagName) || !vis(c)) continue;
+      var own = '';
+      for (var j = 0; j < c.childNodes.length; j++) {
+        if (c.childNodes[j].nodeType === 3) own += c.childNodes[j].textContent;
+      }
+      own = own.trim().replace(/\s+/g, ' ').slice(0, 60);
+      var attrs = [];
+      ['role', 'type', 'aria-label', 'name', 'href'].forEach(function(a) {
+        var v = c.getAttribute(a); if (v) attrs.push(a + '=' + v.slice(0, 40));
+      });
+      if (c.tagName === 'INPUT' || c.tagName === 'TEXTAREA') attrs.push(c.value ? 'value=(있음)' : 'value=(빈칸)');
+      if (own || attrs.length || /^(BUTTON|A|INPUT|TEXTAREA|SELECT|LABEL)$/.test(c.tagName)) {
+        out.push(Array(depth + 1).join(' ') + c.tagName.toLowerCase() + (attrs.length ? '[' + attrs.join(' ') + ']' : '') + (own ? ' "' + own + '"' : ''));
+      }
+      walk(c, depth + 1);
+    }
+  }
+  walk(document.body, 0);
+  return out.join('\n')
+    .replace(/ta-secret\.[A-Za-z0-9._-]+/g, 'ta-secret.(숨김)')
+    .replace(/[A-Za-z0-9_-]{32,}/g, '(숨김)');
 })();
 """
