@@ -82,10 +82,28 @@ object GithubApi {
     ): Check = withContext(Dispatchers.IO) {
         if (username.isBlank()) return@withContext Check.NOT_DONE
         runCatching {
-            val request = Request.Builder()
-                .url(rawFileUrl(username, path))
-                .header("User-Agent", "DriveLog-standalone")
-                .build()
+            // 로그인 토큰이 있으면 API로 바로 확인한다. raw CDN은 쿼리를 붙여도
+            // 최대 5분 동안 옛 내용을 돌려줘서, 올린 직후 "다른 내용"으로 멈춰 보였다.
+            val token = Prefs.githubToken
+            val request = if (token.isNotBlank()) {
+                val encodedPath = path.split('/').joinToString("/") { Uri.encode(it) }
+                Request.Builder()
+                    .url(
+                        "https://api.github.com/repos/${Uri.encode(username)}/" +
+                            "${Uri.encode("$username.github.io")}/contents/$encodedPath?ref=main"
+                    )
+                    .header("Accept", "application/vnd.github.raw+json")
+                    .header("Authorization", "Bearer $token")
+                    .header("X-GitHub-Api-Version", "2022-11-28")
+                    .header("Cache-Control", "no-cache")
+                    .header("User-Agent", "DriveLog-standalone")
+                    .build()
+            } else {
+                Request.Builder()
+                    .url(rawFileUrl(username, path))
+                    .header("User-Agent", "DriveLog-standalone")
+                    .build()
+            }
             client.newCall(request).execute().use { response ->
                 when (response.code) {
                     200 -> {
