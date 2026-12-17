@@ -139,6 +139,88 @@ private fun SecondaryButton(text: String, onClick: () -> Unit) {
 }
 
 /**
+ * GitHub 코드 로그인 (Device Flow).
+ * 저장소/파일/Pages는 이 로그인으로 받은 토큰으로 API가 처리한다.
+ * GitHub 웹 편집 화면 자동 조작(csrf-missing, Commit/Continue 안 눌림)은 쓰지 않는다.
+ *
+ * 코드는 자동으로 클립보드에 복사한다. 한글 키보드로 직접 치면 칸에 글자가
+ * 안 들어가 Continue 버튼이 회색으로 남는 문제가 있어서, 붙여넣기를 안내한다.
+ */
+@Composable
+private fun GithubDeviceLogin(onSuccess: (String) -> Unit) {
+    val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    var deviceCode by remember { mutableStateOf<GithubDeviceApi.DeviceCode?>(null) }
+    var deviceError by remember { mutableStateOf("") }
+    var deviceRetry by remember { mutableIntStateOf(0) }
+    LaunchedEffect(deviceRetry) {
+        deviceCode = null
+        deviceError = ""
+        val result = GithubDeviceApi.requestDeviceCode()
+        if (result.code != null) {
+            deviceCode = result.code
+            clipboard.setText(androidx.compose.ui.text.AnnotatedString(result.code.userCode))
+        } else {
+            deviceError = "코드를 못 받았어요.\n다시 눌러주세요.\n(${result.detail})"
+        }
+    }
+    val code = deviceCode
+    if (code != null) {
+        // 크롬에 가 있는 동안에도 뒤에서 계속 확인한다
+        LaunchedEffect(code) {
+            val result = GithubDeviceApi.pollForToken(code)
+            if (result.success && Prefs.githubUsername.isNotBlank()) {
+                onSuccess(Prefs.githubUsername)
+            } else {
+                deviceError = when (result.detail) {
+                    "expired" -> "코드가 만료됐어요.\n새 코드를 받아주세요."
+                    "denied" -> "허용이 안 됐어요.\n다시 해주세요."
+                    else -> "로그인이 안 됐어요.\n다시 해주세요.\n(${result.detail})"
+                }
+            }
+        }
+    }
+    when {
+        deviceError.isNotEmpty() -> {
+            Explain(deviceError)
+            Spacer(Modifier.height(16.dp))
+            PrimaryButton("👉 새 코드 받기") { deviceRetry++ }
+        }
+        code != null -> {
+            Explain("GitHub 로그인이 한 번 필요해요.\n아래 코드는 이미 복사돼 있어요.")
+            Text(
+                code.userCode,
+                fontSize = 44.sp,
+                fontWeight = FontWeight.Bold,
+                letterSpacing = 4.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+            )
+            PrimaryButton("👉 크롬 열기") {
+                clipboard.setText(androidx.compose.ui.text.AnnotatedString(code.userCode))
+                openChromeCustomTab(context, code.verificationUri)
+            }
+            Explain(
+                "① 첫 번째 칸을 길게 눌러 '붙여넣기'\n" +
+                    "② Continue → 초록색 Authorize\n" +
+                    "(직접 칠 땐 키보드를 영어로)"
+            )
+            Spacer(Modifier.height(8.dp))
+            CircularProgressIndicator(modifier = Modifier.size(40.dp))
+            Explain("허용하면 앱이 자동으로 이어서 해요…")
+            SecondaryButton("코드 다시 복사") {
+                clipboard.setText(androidx.compose.ui.text.AnnotatedString(code.userCode))
+            }
+        }
+        else -> {
+            Spacer(Modifier.height(24.dp))
+            CircularProgressIndicator(modifier = Modifier.size(56.dp))
+            Explain("코드를 받고 있어요…")
+        }
+    }
+}
+
+/**
  * 처음 설정 안내.
  * 원칙: 화면마다 큰 버튼 하나, 어려운 말과 기술 값은 보여주지 않는다.
  * 사용자는 큰 버튼을 누르거나, 자동으로 열린 페이지에서 로그인하고,
@@ -568,6 +650,12 @@ fun WizardScreen(onDone: () -> Unit) {
         // 자동 처리 상태: idle → running → succeeded/failed.
         // failed일 때만 크롬 폴백 안내를 보여준다.
         var webActionState by remember(checkKey) { mutableStateOf("idle") }
+        // GitHub 토큰(코드 로그인). 있으면 API로 처리하고, 없으면 웹 화면
+        // 자동 조작 대신 코드 로그인을 먼저 받는다.
+        var hasToken by remember(checkKey) { mutableStateOf(GithubDeviceApi.hasToken()) }
+        var useChromeInstead by remember(checkKey) { mutableStateOf(false) }
+        val needLogin = webAction != null && GithubDeviceApi.isConfigured &&
+            !hasToken && !useChromeInstead
         // 크롬(Custom Tab)을 열어둔 상태. 돌아오면(ON_RESUME) 자동 재검증하고
         // 자동 처리도 다시 시도한다. 크롬에 있는 동안은 재시도를 멈춘다
         // (사용자가 크롬에서 커밋하는 중에 앱이 겹쳐 POST하지 않게).
@@ -633,13 +721,20 @@ fun WizardScreen(onDone: () -> Unit) {
         // 내용이 다른 파일(MISMATCH)은 교체가 될 때까지 30초마다 다시 시도한다.
         // 파일이 없는 경우(NOT_DONE) 실패하면 크롬 폴백 안내를 보여준다.
         // 크롬에서 돌아오면(resumeTick) 자동 처리를 다시 시도한다.
-        LaunchedEffect(checkKey, checkFresh, resumeTick) {
+        LaunchedEffect(checkKey, checkFresh, resumeTick, hasToken, useChromeInstead) {
             if (webAction == null || !checkFresh) return@LaunchedEffect
             var succeededAtMs = 0L
             while (true) {
                 // 크롬에 가 있는 동안은 겹쳐 처리하지 않는다
                 if (chromeOpened) {
                     delay(2000)
+                    continue
+                }
+                // 로그인 전에는 웹 폼 POST(csrf-missing으로 실패)를 시도하지 않는다
+                if (webAction != null && GithubDeviceApi.isConfigured &&
+                    !GithubDeviceApi.hasToken() && !useChromeInstead
+                ) {
+                    delay(1000)
                     continue
                 }
                 val current = lastCheck
@@ -723,6 +818,26 @@ fun WizardScreen(onDone: () -> Unit) {
 
         when {
             lastCheck == GithubApi.Check.DONE -> Explain(alreadyDoneText)
+            needLogin && (lastCheck == GithubApi.Check.NOT_DONE ||
+                lastCheck == GithubApi.Check.MISMATCH) -> {
+                if (lastCheck == GithubApi.Check.MISMATCH) {
+                    Explain("예전 파일이 올라가 있어요.\n로그인하면 앱이 새 것으로 바꿔요.")
+                }
+                GithubDeviceLogin { name ->
+                    if (name.isNotBlank() && !name.equals(user, ignoreCase = true)) {
+                        // 다른 계정으로 로그인했으면 그 계정 기준으로 다시 시작한다
+                        username.value = name
+                        Prefs.domain = "$name.github.io"
+                    }
+                    webActionState = "idle"
+                    webActionDetails.remove(step)
+                    hasToken = true
+                }
+                Spacer(Modifier.height(8.dp))
+                SecondaryButton("로그인 없이 크롬에서 직접 할게요") {
+                    useChromeInstead = true
+                }
+            }
             returnedFrom == step -> {
                 if (lastCheck == GithubApi.Check.MISMATCH) {
                     Explain("다른 내용이 올라가 있어요. 앱이 바꾸고 있어요…")
@@ -894,82 +1009,12 @@ fun WizardScreen(onDone: () -> Unit) {
                 } else if (GithubDeviceApi.isConfigured && !deviceFallback &&
                     !GithubDeviceApi.hasToken()
                 ) {
-                    // 주 경로: 크롬에서 구글 로그인 + 짧은 코드 입력.
-                    // 허용하면 토큰을 받아 이후 단계는 전부 자동으로 한다.
-                    var deviceCode by remember {
-                        mutableStateOf<GithubDeviceApi.DeviceCode?>(null)
-                    }
-                    var deviceError by remember { mutableStateOf("") }
-                    var deviceRetry by remember { mutableIntStateOf(0) }
-                    LaunchedEffect(deviceRetry) {
-                        deviceCode = null
-                        deviceError = ""
-                        val result = GithubDeviceApi.requestDeviceCode()
-                        if (result.code != null) {
-                            deviceCode = result.code
-                        } else {
-                            deviceError = "코드를 못 받았어요.\n다시 눌러주세요."
-                        }
-                    }
-                    val code = deviceCode
-                    if (code != null) {
-                        // 크롬에 가 있는 동안에도 뒤에서 계속 확인한다
-                        LaunchedEffect(code) {
-                            val result = GithubDeviceApi.pollForToken(code)
-                            if (result.success) {
-                                val name = Prefs.githubUsername
-                                if (name.isNotBlank()) {
-                                    username.value = name
-                                    Prefs.domain = "$name.github.io"
-                                    foundName = name
-                                } else {
-                                    deviceError = "로그인이 안 됐어요.\n다시 해주세요."
-                                }
-                            } else {
-                                deviceError = when (result.detail) {
-                                    "expired" ->
-                                        "코드가 만료됐어요.\n새 코드를 받아주세요."
-                                    "denied" ->
-                                        "허용이 안 됐어요.\n다시 해주세요."
-                                    else -> "로그인이 안 됐어요.\n다시 해주세요."
-                                }
-                            }
-                        }
-                    }
-                    when {
-                        deviceError.isNotEmpty() -> {
-                            Explain(deviceError)
-                            Spacer(Modifier.height(16.dp))
-                            PrimaryButton("👉 새 코드 받기") { deviceRetry++ }
-                        }
-                        code != null -> {
-                            Explain("크롬에서 구글 로그인하고\n이 코드를 입력하세요")
-                            Text(
-                                code.userCode,
-                                fontSize = 44.sp,
-                                fontWeight = FontWeight.Bold,
-                                letterSpacing = 4.sp,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.fillMaxWidth()
-                                    .padding(vertical = 12.dp)
-                            )
-                            Spacer(Modifier.height(8.dp))
-                            PrimaryButton("👉 크롬 열기") {
-                                openChromeCustomTab(context, code.verificationUri)
-                            }
-                            Spacer(Modifier.height(16.dp))
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(40.dp)
-                            )
-                            Explain("입력하고 허용하면\n앱이 자동으로 이어서 해요…")
-                        }
-                        else -> {
-                            Spacer(Modifier.height(24.dp))
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(56.dp)
-                            )
-                            Explain("코드를 받고 있어요…")
-                        }
+                    // 주 경로: 크롬에서 구글 로그인 + 짧은 코드 붙여넣기.
+                    // 허용하면 토큰을 받아 이후 단계는 전부 API로 자동 처리한다.
+                    GithubDeviceLogin { name ->
+                        username.value = name
+                        Prefs.domain = "$name.github.io"
+                        foundName = name
                     }
                     Spacer(Modifier.height(12.dp))
                     SecondaryButton("다른 방법으로 로그인할게요") {
