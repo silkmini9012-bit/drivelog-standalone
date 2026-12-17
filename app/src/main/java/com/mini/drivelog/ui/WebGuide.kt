@@ -85,6 +85,12 @@ fun WebGuideScreen(
     // true면 테슬라 개발자 등록 폼 제출 버튼을 자동으로 눌러준다
     // (필수 칸이 비어 있으면 누르지 않고 안내만 바꾼다)
     teslaAutoSubmit: Boolean = false,
+    // 기존 파일 내용을 이 값으로 바꿔야 할 때(재설치로 키가 바뀐 경우 등)
+    // 편집기 내용을 이 값으로 교체한 뒤 자동 커밋한다.
+    githubEditorContent: String? = null,
+    // 자동 확인이 막혀도 사용자가 직접 넘어갈 수 있는 큰 버튼.
+    // null이 아니면 안내 바 아래에 항상 표시한다.
+    onManualDone: (() -> Unit)? = null,
     // 자동 동작이 끝나면 호출된다. 위저드는 웹 화면을 닫고 다음 단계로 넘어간다.
     onAutoDone: (() -> Unit)? = null,
     onClose: () -> Unit
@@ -144,6 +150,20 @@ fun WebGuideScreen(
             )
             IconButton(onClick = { openUrl(context, currentUrl) }) {
                 Icon(Icons.Default.OpenInBrowser, contentDescription = "외부 브라우저로 열기")
+            }
+        }
+        // 자동 확인이 막혀도 사용자가 직접 넘어갈 수 있게 항상 보여준다
+        if (onManualDone != null) {
+            TextButton(
+                onClick = onManualDone,
+                modifier = Modifier.fillMaxWidth().height(56.dp)
+            ) {
+                Text(
+                    "✅ 다 했어요, 다음으로",
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
             }
         }
         if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -278,17 +298,32 @@ fun WebGuideScreen(
         if (githubAutoCommit) {
             LaunchedEffect(Unit) {
                 var commitClicked = false
+                var contentSet = githubEditorContent == null
                 while (!autoDoneFired) {
                     delay(1000)
                     val page = currentUrl
                     val isEditor = page.contains("github.com/") &&
                         (page.contains("/new/") || page.contains("/edit/"))
                     if (isEditor) {
-                        webView.evaluateJavascript(GITHUB_COMMIT_JS) { result ->
-                            val status = result?.trim()?.trim('"').orEmpty()
-                            if (status == "clicked" || status == "dialog") {
-                                commitClicked = true
-                                guideText = "자동으로 올리고 있어요…"
+                        // 기존 파일 내용을 바꿔야 하면 먼저 편집기 내용을 교체한다.
+                        // 교체가 확인된 뒤에만 커밋을 누른다 (옛 내용 재커밋 방지).
+                        if (!contentSet && githubEditorContent != null) {
+                            webView.evaluateJavascript(
+                                githubEditorSetJs(githubEditorContent)
+                            ) { result ->
+                                val status = result?.trim()?.trim('"').orEmpty()
+                                if (status == "set" || status == "already") {
+                                    contentSet = true
+                                    guideText = "자동으로 올리고 있어요…"
+                                }
+                            }
+                        } else {
+                            webView.evaluateJavascript(GITHUB_COMMIT_JS) { result ->
+                                val status = result?.trim()?.trim('"').orEmpty()
+                                if (status == "clicked" || status == "dialog") {
+                                    commitClicked = true
+                                    guideText = "자동으로 올리고 있어요…"
+                                }
                             }
                         }
                     } else if (commitClicked && page.contains("github.com/")) {
@@ -350,11 +385,31 @@ fun WebGuideScreen(
         // 로그인 화면에서는 누르지 않는다 (본인 인증).
         if (teslaAutoSubmit) {
             LaunchedEffect(Unit) {
+                var autofillDone = autofillJs == null
+                var cycles = 0
                 while (!autoDoneFired) {
                     delay(1500)
+                    cycles++
                     if (!currentUrl.contains("developer.tesla.com") &&
                         !currentUrl.contains("auth.tesla.com")
                     ) continue
+                    // 자동완성은 페이지 로드 때 한 번만 주입하면 SPA 폼이
+                    // 늦게 그려지는 경우를 놓친다. 채워질 때까지 같은 주기로
+                    // 계속 다시 주입한다 (로그인 후 폼이 나타나는 경우 포함).
+                    if (!autofillDone && autofillJs != null &&
+                        currentUrl.contains(autofillHostContains ?: "developer.tesla.com")
+                    ) {
+                        webView.evaluateJavascript(autofillJs) { result ->
+                            val status = result?.trim()?.trim('"').orEmpty()
+                            if (status == "filled") {
+                                autofillDone = true
+                            } else if (cycles >= 14) {
+                                // 약 20초 넘게 안 채워지면 복사 폴백을 안내한다.
+                                // 그래도 자동완성 재시도는 계속한다.
+                                guideText = "안 채워지면 닫고 복사 버튼을 쓰세요"
+                            }
+                        }
+                    }
                     webView.evaluateJavascript(TESLA_SUBMIT_JS) { result ->
                         val status = result?.trim()?.trim('"').orEmpty()
                         guideText = when (status) {
@@ -470,9 +525,13 @@ fun teslaDevAutofillJs(domain: String): String {
         for (var i = 0; i < fields.length; i++) {
           var t = labelText(fields[i]);
           for (var k = 0; k < keywords.length; k++) {
-            if (t.indexOf(keywords[k]) >= 0) { setValue(fields[i], value); return; }
+            if (t.indexOf(keywords[k]) >= 0) {
+              setValue(fields[i], value);
+              return fields[i].value === value;
+            }
           }
         }
+        return false;
       }
       function checkScope(scope) {
         var boxes = document.querySelectorAll('input[type=checkbox]');
@@ -514,8 +573,8 @@ fun teslaDevAutofillJs(domain: String): String {
       }
       function run() {
         // 구체적인 칸부터 채우고, 일반적인 'name' 칸은 맨 마지막에 빈 칸만 채운다
-        fill(['allowed origin', 'origin'], $origin);
-        fill(['redirect'], $redirect);
+        var originOk = fill(['allowed origin', 'origin'], $origin);
+        var redirectOk = fill(['redirect'], $redirect);
         fill(['app name', 'application name', '앱 이름'], $appName);
         fill(['description', 'purpose', '설명'], $description);
         fillEmpty(['company', 'organization', 'business name', '회사'], 'DriveLog');
@@ -526,89 +585,144 @@ fun teslaDevAutofillJs(domain: String): String {
         checkScope('vehicle_location');
         checkScope('offline_access');
         checkScope('openid');
+        // 핵심 두 칸이 채워졌으면 자동완성 완료로 본다
+        return originOk && redirectOk;
       }
-      run();
-      // SPA라 폼이 늦게 그려지는 경우를 위해 몇 번 더 시도
-      var tries = 0;
-      var timer = setInterval(function() {
-        run();
-        if (++tries >= 6) clearInterval(timer);
-      }, 1200);
+      var doneNow = run();
+      // SPA라 폼이 늦게 그려지는 경우를 위해 몇 번 더 시도.
+      // 앱이 1.5초마다 다시 주입하므로 타이머가 겹쳐 쌓이지 않게 막는다.
+      if (!window.__dlAutofillTimer) {
+        var tries = 0;
+        window.__dlAutofillTimer = setInterval(function() {
+          run();
+          if (++tries >= 6) {
+            clearInterval(window.__dlAutofillTimer);
+            window.__dlAutofillTimer = null;
+          }
+        }, 1200);
+      }
+      return doneNow ? 'filled' : 'waiting';
     })();
     """.trimIndent()
 }
 
 /**
  * GitHub Pages 설정 페이지에서 main 브랜치를 고르고 Save까지 자동으로 누르는 JS.
+ * 실제 구조(2026-12-17 로그인 브라우저로 확인):
+ * - 이미 켜져 있으면 "Your site is live at" + 링크가 보인다 → 즉시 완료.
+ * - 브랜치 선택기는 <select>가 아니라 button "main"/"None" (haspopup=dialog)이고,
+ *   옆에 button "/ (root)"와 button "Save"(변경 없으면 disabled)가 있다.
+ * - Custom domain 영역에도 "Save" 버튼이 또 있어서, 텍스트만으로 찾으면
+ *   엉뚱한 Save를 누를 수 있다. 브랜치 버튼 뒤, "Custom domain" 글자 앞에
+ *   있는 Save만 누른다.
+ * - 브랜치 버튼이 "None"이면 눌러서 dialog "Select branch"의
+ *   listbox 옵션 main을 고른 뒤 Save를 누른다.
  * 사용자는 Branch/Save가 뭔지 몰라도 된다. best-effort이며,
- * 실패하면 위저드의 안내 문구가 폴백이다.
+ * 실패하면 위저드의 안내 문구와 수동 완료 버튼이 폴백이다.
  */
 fun githubPagesAutoJs(): String = """
 (function() {
-  if (window.__dlPagesDone) return;
-  function fire(el) {
-    el.dispatchEvent(new Event('input', {bubbles: true}));
-    el.dispatchEvent(new Event('change', {bubbles: true}));
+  if (window.__dlPagesDone) return 'done';
+  function visible(el) {
+    if (!el) return false;
+    var r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
   }
-  function clickSave() {
+  function pageText() {
+    return document.body ? document.body.innerText : '';
+  }
+  function branchButton() {
+    var btns = document.querySelectorAll('button');
+    for (var i = 0; i < btns.length; i++) {
+      var t = (btns[i].innerText || '').trim();
+      if ((t === 'main' || t === 'None') && visible(btns[i])) return btns[i];
+    }
+    return null;
+  }
+  function customDomainEl() {
+    var els = document.querySelectorAll('h2, h3, label, div, span, p');
+    for (var i = 0; i < els.length; i++) {
+      if ((els[i].innerText || '').indexOf('Custom domain') >= 0 &&
+          els[i].children.length === 0) return els[i];
+    }
+    return null;
+  }
+  // Branch 영역의 Save만 고른다: 브랜치 버튼 뒤에 있고
+  // "Custom domain" 글자보다 앞에 있는 Save.
+  function branchSaveButton(branchBtn) {
+    var cd = customDomainEl();
     var btns = document.querySelectorAll('button, input[type=submit]');
     for (var i = 0; i < btns.length; i++) {
       var t = (btns[i].innerText || btns[i].value || '').trim().toLowerCase();
-      if (t === 'save' && !btns[i].disabled) {
-        btns[i].click();
-        window.__dlPagesDone = true;
-        return true;
+      if (t !== 'save' || !visible(btns[i])) continue;
+      if (branchBtn) {
+        var rel = branchBtn.compareDocumentPosition(btns[i]);
+        if (!(rel & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
       }
+      if (cd) {
+        var relCd = btns[i].compareDocumentPosition(cd);
+        if (!(relCd & Node.DOCUMENT_POSITION_FOLLOWING)) continue;
+      }
+      return btns[i];
+    }
+    return null;
+  }
+  function clickBranchSave() {
+    var save = branchSaveButton(branchButton());
+    if (save && !save.disabled) {
+      save.click();
+      window.__dlPagesDone = true;
+      return true;
     }
     return false;
   }
   function tryOnce() {
     if (window.__dlPagesDone) return true;
-    // 1) 일반 <select> 브랜치 선택
-    var selects = document.querySelectorAll('select');
-    for (var i = 0; i < selects.length; i++) {
-      var opts = selects[i].options;
-      for (var j = 0; j < opts.length; j++) {
-        if (opts[j].value === 'main' || opts[j].text.trim() === 'main') {
-          if (selects[i].value !== opts[j].value) {
-            selects[i].value = opts[j].value;
-            fire(selects[i]);
-          }
-          setTimeout(clickSave, 600);
-          return true;
-        }
-      }
+    // 이미 켜진 상태면 더 할 게 없다
+    if (pageText().indexOf('Your site is live') >= 0) {
+      window.__dlPagesDone = true;
+      return true;
     }
-    // 2) 커스텀 드롭다운: "None" 버튼을 열어 main 항목 클릭
-    var btns = document.querySelectorAll('button');
-    for (var b = 0; b < btns.length; b++) {
-      var bt = (btns[b].innerText || '').trim();
-      if (bt === 'main') { setTimeout(clickSave, 600); return true; }
-    }
-    for (var c = 0; c < btns.length; c++) {
-      var ct = (btns[c].innerText || '').trim();
-      if (ct === 'None' || ct.indexOf('Branch') >= 0) {
-        btns[c].click();
-        setTimeout(function() {
-          var items = document.querySelectorAll('button, [role=option], [role=menuitem], li, a');
-          for (var k = 0; k < items.length; k++) {
-            if ((items[k].innerText || '').trim() === 'main') {
-              items[k].click();
-              setTimeout(clickSave, 800);
-              return;
-            }
-          }
-        }, 700);
+    var branchBtn = branchButton();
+    if (!branchBtn) return false;
+    var bt = (branchBtn.innerText || '').trim();
+    if (bt === 'main') {
+      // 이미 main 선택됨. Save가 활성화돼 있으면 누르고,
+      // 비활성이면 이미 저장된 상태이므로 완료로 본다.
+      var save = branchSaveButton(branchBtn);
+      if (!save || save.disabled) {
+        window.__dlPagesDone = true;
         return true;
       }
+      setTimeout(clickBranchSave, 600);
+      return true;
     }
-    return false;
+    // "None"이면 눌러서 옵션 main을 고른다
+    if (!window.__dlPagesBranchOpened) {
+      window.__dlPagesBranchOpened = true;
+      branchBtn.click();
+    }
+    setTimeout(function() {
+      var items = document.querySelectorAll(
+        '[role=option], [role=menuitem], [role=listbox] button, [role=dialog] button, [role=dialog] li');
+      for (var k = 0; k < items.length; k++) {
+        if ((items[k].innerText || '').trim() === 'main' && visible(items[k])) {
+          items[k].click();
+          setTimeout(clickBranchSave, 800);
+          return;
+        }
+      }
+      // 옵션을 못 찾았으면 다음 시도에서 다시 열 수 있게 풀어준다
+      window.__dlPagesBranchOpened = false;
+    }, 700);
+    return true;
   }
   var tries = 0;
   var timer = setInterval(function() {
-    if (tryOnce() || ++tries >= 8) clearInterval(timer);
+    if (tryOnce() || ++tries >= 10) clearInterval(timer);
   }, 1200);
   tryOnce();
+  return window.__dlPagesDone ? 'done' : 'waiting';
 })();
 """.trimIndent()
 
@@ -639,13 +753,14 @@ fun teslaCodesScrapeJs(): String = """
   }
   id = afterLabel(/client\s*id/i, uuidRe);
   if (!id) { var um = all.match(uuidRe); if (um) id = um[0]; }
-  secret = afterLabel(/client\s*secret/i, /[A-Za-z0-9_\-]{20,}/);
+  secret = afterLabel(/client\s*secret/i, /[A-Za-z0-9._-]{20,}/);
   if (secret === id) secret = '';
   // 라벨로 못 찾으면 입력칸 값 중 코드처럼 생긴 것을 쓴다
   if (!secret) {
     for (var v = 0; v < values.length; v++) {
       var val = values[v];
-      if (val !== id && /^[A-Za-z0-9_\-]{24,}$/.test(val) && !uuidRe.test(val)) {
+      if (val !== id && /^[A-Za-z0-9._-]{24,}$/.test(val) && !uuidRe.test(val) &&
+          val.indexOf('.github.io') < 0 && val.indexOf('http') !== 0) {
         secret = val; break;
       }
     }
@@ -653,6 +768,44 @@ fun teslaCodesScrapeJs(): String = """
   return JSON.stringify({id: id, secret: secret});
 })();
 """.trimIndent()
+
+/**
+ * GitHub 파일 편집기 내용을 통째로 교체한다 (기존 파일 수정용).
+ * 재설치로 키가 바뀌면 옛 공개키 파일을 새 내용으로 덮어야 하는데,
+ * 새 파일 URL로는 기존 파일을 바꿀 수 없어 편집 페이지에서 내용을 교체한다.
+ * GitHub 편집기는 CodeMirror(contenteditable .cm-content)라
+ * 전체 선택 후 insertText로 넣는 방식이 동작한다. textarea 폴백 포함.
+ * 반환값: "already"(이미 같은 내용) / "set"(교체함) / "notfound" / "failed"
+ */
+fun githubEditorSetJs(content: String): String {
+  val quoted = JSONObject.quote(content)
+  return """
+  (function() {
+    var content = $quoted;
+    function norm(s) { return (s || '').replace(/\s+/g, ' ').trim(); }
+    var cm = document.querySelector('.cm-content');
+    if (cm) {
+      if (norm(cm.innerText) === norm(content)) return 'already';
+      cm.focus();
+      document.execCommand('selectAll', false, null);
+      var ok = document.execCommand('insertText', false, content);
+      if (ok && norm(cm.innerText) === norm(content)) return 'set';
+      return ok ? 'set' : 'failed';
+    }
+    var ta = document.querySelector('textarea');
+    if (ta) {
+      if (norm(ta.value) === norm(content)) return 'already';
+      var setter = Object.getOwnPropertyDescriptor(
+        window.HTMLTextAreaElement.prototype, 'value').set;
+      setter.call(ta, content);
+      ta.dispatchEvent(new Event('input', {bubbles: true}));
+      ta.dispatchEvent(new Event('change', {bubbles: true}));
+      return 'set';
+    }
+    return 'notfound';
+  })();
+  """.trimIndent()
+}
 
 /**
  * GitHub 파일 편집 페이지에서 Commit changes를 자동으로 누른다.
@@ -670,11 +823,15 @@ private const val GITHUB_COMMIT_JS = """
     var r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0;
   }
-  function findCommit(root) {
+  function findCommit(root, exact) {
     var btns = root.querySelectorAll('button, input[type=submit]');
     for (var i = 0; i < btns.length; i++) {
       var t = (btns[i].innerText || btns[i].value || '').trim();
-      if (t.indexOf('Commit changes') === 0 && visible(btns[i])) return btns[i];
+      // 실제 구조: 편집 화면 버튼은 "Commit changes..."(말줄임표),
+      // 다이얼로그 확인 버튼은 "Commit changes"(말줄임표 없음).
+      var match = exact ? (t === 'Commit changes')
+                        : (t.indexOf('Commit changes') === 0);
+      if (match && visible(btns[i])) return btns[i];
     }
     return null;
   }
@@ -699,14 +856,16 @@ private const val GITHUB_COMMIT_JS = """
       realClick(btn);
     }, 800);
   }
-  // 다이얼로그 확인 버튼 먼저
+  // 다이얼로그가 떠 있으면 그 안의 확인 버튼("Commit changes")만 누른다.
+  // 다이얼로그 뒤의 편집 화면 버튼("Commit changes...")을 잘못 누르지 않는다.
   var dlgs = document.querySelectorAll('[role=dialog], dialog');
   for (var d = 0; d < dlgs.length; d++) {
     if (!visible(dlgs[d])) continue;
-    var db = findCommit(dlgs[d]);
+    var db = findCommit(dlgs[d], true);
     if (db && !db.disabled) { press(db, '__dlDialogLastClick'); return 'dialog'; }
+    if (db) return 'disabled';
   }
-  var btn = findCommit(document);
+  var btn = findCommit(document, false);
   if (!btn) return 'notfound';
   if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return 'disabled';
   press(btn, '__dlCommitLastClick');
@@ -789,6 +948,8 @@ private const val TESLA_SUBMIT_JS = """
   for (var i = 0; i < btns.length; i++) {
     if (!visible(btns[i])) continue;
     var t = (btns[i].innerText || btns[i].value || '').trim().toLowerCase();
+    // "Create"는 정확히 그 단어일 때만 (Create account 등과 구분)
+    if (t === 'create') { btn = btns[i]; break; }
     for (var k = 0; k < keywords.length; k++) {
       if (t === keywords[k] || t.indexOf(keywords[k]) === 0) { btn = btns[i]; break; }
     }

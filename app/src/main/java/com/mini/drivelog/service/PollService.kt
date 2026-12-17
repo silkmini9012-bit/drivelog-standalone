@@ -34,8 +34,11 @@ import java.util.Locale
 /**
  * 차량 데이터 폴링 포그라운드 서비스.
  *
- * - 차를 절대 깨우지 않는다(wake_up 미호출). 자고 있으면 408을 받고 길게 쉰다.
- * - 주행/충전 중 30초, 온라인 대기 2분, 수면/오프라인 10분 간격.
+ * - 차를 절대 깨우지 않는다(wake_up 미호출).
+ * - 비용/뱀파이어 드레인을 줄이기 위해 먼저 차량 목록(가벼운 조회)으로
+ *   상태만 확인한다. 자고 있으면 vehicle_data를 아예 부르지 않고 10분 쉰다.
+ * - 온라인 주차 중 vehicle_data 15분, 주행/충전 중 30초 간격.
+ *   주행/충전 중에는 목록 확인을 건너뛰고 바로 데이터를 받는다.
  * - 주행 감지: shift D/R/N 또는 속도>0이면 시작, P가 2분 이상 지속되면 종료.
  * - 충전 감지: charging_state == "Charging"이면 시작, 그 외 상태면 종료.
  */
@@ -47,6 +50,8 @@ class PollService : Service() {
 
     private var parkedSinceMs: Long = 0L
     private var lastSnapshot: VehicleSnapshot? = null
+    // 마지막으로 본 상태가 주행/충전이면 목록 확인 없이 바로 데이터를 받는다
+    private var wasActive: Boolean = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -90,12 +95,49 @@ class PollService : Service() {
                 if (vin.isEmpty()) {
                     updateStatus("아직 준비가 안 끝났어요")
                     nextDelayMs = ASLEEP_INTERVAL_MS
-                } else {
+                } else if (wasActive) {
+                    // 주행/충전 중: 목록 확인 없이 바로 데이터 조회
                     val snapshot = TeslaApi.vehicleData(vin)
                     nextDelayMs = onSnapshot(db, snapshot)
+                } else {
+                    // 먼저 가벼운 차량 목록으로 상태만 확인한다.
+                    // 자고 있으면 vehicle_data를 부르지 않아 비용과
+                    // 차량 배터리 소모(뱀파이어 드레인)를 줄인다.
+                    val vehicle = TeslaApi.listVehicles()
+                        .firstOrNull { it.vin == vin }
+                    when {
+                        vehicle == null -> {
+                            Prefs.lastError = "차를 못 찾았어요. 앱을 열어주세요."
+                            updateStatus("차를 못 찾았어요 · 앱을 열어주세요")
+                            nextDelayMs = ERROR_INTERVAL_MS
+                        }
+                        vehicle.state == "online" -> {
+                            val snapshot = TeslaApi.vehicleData(vin)
+                            nextDelayMs = onSnapshot(db, snapshot)
+                        }
+                        vehicle.state == "waking" -> {
+                            // 깨어나는 중: 조금 뒤 다시 확인
+                            updateStatus("차가 깨어나고 있어요 · ${timeNow()} 확인")
+                            nextDelayMs = WAKING_INTERVAL_MS
+                        }
+                        else -> {
+                            // asleep / offline / unknown: 깨우지 않고 길게 쉰다
+                            finishOpenDriveIfAny(db)
+                            finishOpenChargeIfAny(db)
+                            Prefs.lastVehicleState = "asleep"
+                            Prefs.lastSyncAt = System.currentTimeMillis()
+                            updateStatus("차가 자고 있어요 😴 · ${timeNow()} 확인")
+                            nextDelayMs = ASLEEP_INTERVAL_MS
+                        }
+                    }
                 }
-                Prefs.lastError = ""
+                Prefs.lastError = if (nextDelayMs == ERROR_INTERVAL_MS) {
+                    Prefs.lastError
+                } else {
+                    ""
+                }
             } catch (e: TeslaApiException) {
+                wasActive = false
                 if (e.isVehicleAsleep) {
                     // 차가 자는 중: 깨우지 않고 길게 쉰다. 진행 중 주행이 있으면 마지막 값으로 마감.
                     finishOpenDriveIfAny(db)
@@ -114,6 +156,7 @@ class PollService : Service() {
                     nextDelayMs = ERROR_INTERVAL_MS
                 }
             } catch (e: Exception) {
+                wasActive = false
                 Prefs.lastError = "연결이 잠깐 안 됐어요. 저절로 다시 해요."
                 updateStatus("연결이 잠깐 안 됐어요 · 저절로 다시 해요")
                 nextDelayMs = ERROR_INTERVAL_MS
@@ -134,6 +177,7 @@ class PollService : Service() {
 
         val driving = s.shiftState in listOf("D", "R", "N") || s.speedKmh > 0.5
         val charging = s.chargingState == "Charging"
+        wasActive = driving || charging
 
         // ---- 주행 상태 머신 ----
         if (driving) {
@@ -252,8 +296,9 @@ class PollService : Service() {
         private const val NOTIF_ID = 1001
 
         private const val ACTIVE_INTERVAL_MS = 30_000L       // 주행/충전 중
-        private const val IDLE_INTERVAL_MS = 2 * 60_000L     // 온라인 대기
-        private const val ASLEEP_INTERVAL_MS = 10 * 60_000L  // 수면/오프라인
+        private const val IDLE_INTERVAL_MS = 15 * 60_000L    // 온라인 주차 중
+        private const val WAKING_INTERVAL_MS = 2 * 60_000L   // 깨어나는 중
+        private const val ASLEEP_INTERVAL_MS = 10 * 60_000L  // 수면/오프라인 (목록 확인만)
         private const val ERROR_INTERVAL_MS = 5 * 60_000L
         private const val PARK_CONFIRM_MS = 2 * 60_000L      // 주차 확정 시간
 

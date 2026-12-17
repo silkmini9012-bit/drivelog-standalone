@@ -11,6 +11,8 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 폰에 등록된 구글 계정 이메일을 읽어 로그인 칸을 자동으로 채운다 -->
     <uses-permission android:name="android.permission.GET_ACCOUNTS" />
+    <!-- 재부팅 후 수집 서비스 복원 -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
 
     <application
         android:name=".DriveLogApp"
@@ -46,6 +48,14 @@
             android:name=".service.PollService"
             android:exported="false"
             android:foregroundServiceType="dataSync" />
+
+        <receiver
+            android:name=".service.BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
 
         <provider
             android:name="androidx.core.content.FileProvider"

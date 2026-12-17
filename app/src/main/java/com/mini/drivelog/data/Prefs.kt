@@ -80,11 +80,18 @@ object Prefs {
 
     var clientId: String
         get() = secure.getString("client_id", "") ?: ""
-        set(v) = secure.edit().putString("client_id", v.trim()).apply()
+        set(v) {
+            // 코드가 바뀌면 이전 코드로 한 파트너 등록은 무효다. 다시 등록하게 한다.
+            if (v.trim() != clientId) partnerRegistered = false
+            secure.edit().putString("client_id", v.trim()).apply()
+        }
 
     var clientSecret: String
         get() = secure.getString("client_secret", "") ?: ""
-        set(v) = secure.edit().putString("client_secret", v.trim()).apply()
+        set(v) {
+            if (v.trim() != clientSecret) partnerRegistered = false
+            secure.edit().putString("client_secret", v.trim()).apply()
+        }
 
     var accessToken: String
         get() = secure.getString("access_token", "") ?: ""

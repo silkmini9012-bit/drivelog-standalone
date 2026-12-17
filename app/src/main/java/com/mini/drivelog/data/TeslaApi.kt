@@ -62,7 +62,9 @@ object TeslaApi {
             .add("grant_type", "client_credentials")
             .add("client_id", clientId)
             .add("client_secret", clientSecret)
-            .add("scope", "openid vehicle_device_data vehicle_location")
+            // 파트너 등록에는 차량 권한이 필요 없다. openid만 요청해야
+            // 앱에 없는 스코프를 요구해서 invalid_scope로 거절당하지 않는다.
+            .add("scope", "openid")
             .add("audience", FLEET_BASE)
             .build()
         val json = postForm("$AUTH_BASE/oauth2/v3/token", body, bearer = null)
@@ -139,9 +141,12 @@ object TeslaApi {
         val result = mutableListOf<VehicleInfo>()
         for (i in 0 until arr.length()) {
             val v = arr.optJSONObject(i) ?: continue
+            val vin = v.optString("vin").trim()
+            // VIN이 빈 차량은 조회할 수 없으므로 목록에서 제외한다
+            if (vin.isEmpty()) continue
             result += VehicleInfo(
-                vin = v.optString("vin"),
-                displayName = v.optString("display_name").ifEmpty { v.optString("vin") },
+                vin = vin,
+                displayName = v.optString("display_name").ifEmpty { vin },
                 state = v.optString("state")
             )
         }
@@ -236,7 +241,16 @@ object TeslaApi {
                 if (!resp.isSuccessful) {
                     throw TeslaApiException(resp.code, friendlyError(resp.code, text))
                 }
-                if (text.isBlank()) JSONObject() else JSONObject(text)
+                if (text.isBlank()) {
+                    JSONObject()
+                } else {
+                    try {
+                        JSONObject(text)
+                    } catch (e: org.json.JSONException) {
+                        // HTML 오류 페이지 등 JSON이 아닌 응답이 와도 죽지 않는다
+                        throw TeslaApiException(0, "연결이 안 됐어요. 다시 눌러주세요.")
+                    }
+                }
             }
         } catch (e: IOException) {
             throw TeslaApiException(0, "연결이 안 됐어요. 인터넷을 확인해 주세요.")

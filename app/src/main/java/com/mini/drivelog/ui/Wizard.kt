@@ -45,7 +45,6 @@ import com.mini.drivelog.data.GithubApi
 import com.mini.drivelog.data.KeyManager
 import com.mini.drivelog.data.Prefs
 import com.mini.drivelog.data.TeslaApi
-import com.mini.drivelog.data.TeslaApiException
 import com.mini.drivelog.data.VehicleInfo
 import com.mini.drivelog.service.PollService
 import kotlinx.coroutines.delay
@@ -98,10 +97,16 @@ private data class WebTask(
     val teslaAutoSubmit: Boolean = false,
     // 자동 동작 완료 시 넘어갈 화면 번호 (null이면 수동 닫기)
     val autoNext: Int? = null,
-    // GitHub 공개 API 확인 주소. 200이 되면 클릭 감지와 무관하게
+    // GitHub 실제 상태 확인. DONE이 되면 클릭 감지와 무관하게
     // 웹 화면을 닫고 verifyNext 화면으로 자동 진행한다.
-    val verifyUrl: String? = null,
-    val verifyNext: Int? = null
+    // 파일 단계는 존재가 아니라 내용까지 비교한다 (재설치 시 옛 키 파일 방지).
+    val verifyCheck: (suspend () -> GithubApi.Check)? = null,
+    val verifyNext: Int? = null,
+    // 확인 간격. 파일(raw)은 20초, 저장소(api.github.com)는 30초.
+    // 제한(403/429)에 걸리면 60초로 늘린다.
+    val verifyIntervalMs: Long = 20_000L,
+    // 기존 파일 내용을 이 값으로 교체해야 할 때 편집기에 주입할 내용
+    val editorContent: String? = null
 )
 
 @Composable
@@ -163,12 +168,18 @@ fun WizardScreen(onDone: () -> Unit) {
         "https://github.com/$user/$repo/new/main" +
             "?filename=${Uri.encode(filename)}&value=${Uri.encode(content)}"
 
-    // 테슬라 로그인 결과 받기 (10번 화면)
+    // 테슬라 로그인 결과 받기 (10번 화면).
+    // 콜백이 10번 화면 전에 도착해도 버리지 않고 기다렸다가 처리한다.
+    // 10번을 이미 지난 뒤 도착한 낡은 콜백만 버린다.
     val callback by AuthCallbackBus.callbacks.collectAsState()
-    LaunchedEffect(callback) {
+    LaunchedEffect(callback, screen) {
         val cb = callback ?: return@LaunchedEffect
+        if (screen < 10) return@LaunchedEffect
         AuthCallbackBus.consume()
-        if (screen != 10) return@LaunchedEffect
+        // 성공이든 실패든 웹 화면을 닫아 위저드 화면이 보이게 한다
+        webTask = null
+        returnedFrom = -1
+        if (screen > 10) return@LaunchedEffect
         when {
             cb.error != null -> error = "로그인이 안 됐어요. 다시 눌러서 로그인해 주세요."
             cb.code.isNullOrEmpty() -> error = "로그인이 안 됐어요. 다시 눌러서 로그인해 주세요."
@@ -181,7 +192,7 @@ fun WizardScreen(onDone: () -> Unit) {
                         redirectUri = "https://${Prefs.domain}/auth/callback.html"
                     )
                     go(11)
-                } catch (e: TeslaApiException) {
+                } catch (e: Exception) {
                     error = "연결이 안 됐어요. 다시 눌러서 로그인해 주세요."
                 } finally {
                     busy = false
@@ -190,21 +201,35 @@ fun WizardScreen(onDone: () -> Unit) {
         }
     }
 
+    // 이름/도메인이 없는데 뒷단계로 복귀한 경우(재설치 등) 로그인 단계로 돌린다
+    LaunchedEffect(screen) {
+        if (screen in 3..7 && username.value.isBlank()) {
+            go(2)
+        }
+    }
+
     webTask?.let { task ->
-        // 웹 화면이 열려 있는 동안에도 GitHub에 실제로 올라갔는지 3초마다 확인한다.
-        // 커밋이 됐으면 클릭/이동 감지가 실패해도 여기서 닫고 다음 단계로 넘어간다.
-        val verifyUrl = task.verifyUrl
+        // 웹 화면이 열려 있는 동안에도 GitHub에 실제로 올라갔는지 확인한다.
+        // 파일은 raw 내용까지 비교하므로, 커밋이 됐으면 클릭/이동 감지가
+        // 실패해도 여기서 닫고 다음 단계로 넘어간다.
+        // 간격은 파일 20초/저장소 30초, 제한에 걸리면 60초로 늘린다.
+        val verifyCheck = task.verifyCheck
         val verifyNext = task.verifyNext
-        if (verifyUrl != null && verifyNext != null) {
-            LaunchedEffect(verifyUrl) {
+        if (verifyCheck != null && verifyNext != null) {
+            LaunchedEffect(task) {
                 while (true) {
-                    if (GithubApi.exists(verifyUrl)) {
+                    val result = runCatching { verifyCheck() }
+                        .getOrDefault(GithubApi.Check.NOT_DONE)
+                    if (result == GithubApi.Check.DONE) {
                         webTask = null
                         returnedFrom = -1
                         go(verifyNext)
                         break
                     }
-                    delay(3000)
+                    delay(
+                        if (result == GithubApi.Check.RATE_LIMITED) 60_000L
+                        else task.verifyIntervalMs
+                    )
                 }
             }
         }
@@ -220,6 +245,15 @@ fun WizardScreen(onDone: () -> Unit) {
             githubAutoCreateRepo = task.autoCreateRepo,
             githubPagesAuto = task.pagesAuto,
             teslaAutoSubmit = task.teslaAutoSubmit,
+            githubEditorContent = task.editorContent,
+            // 자동 확인이 막혀도 직접 넘어갈 수 있는 큰 버튼을 항상 보여준다
+            onManualDone = if (verifyNext != null) {
+                {
+                    webTask = null
+                    returnedFrom = -1
+                    go(verifyNext)
+                }
+            } else null,
             onAutoDone = {
                 webTask = null
                 returnedFrom = -1
@@ -282,40 +316,72 @@ fun WizardScreen(onDone: () -> Unit) {
     }
 
     /**
-     * 저장소/파일 단계 공통: 완료 여부는 클릭이 아니라 GitHub에 실제로
-     * 존재하는지로 판단한다. 화면이 보이는 동안 3초마다 확인하므로
-     * - 이미 올라가 있으면 열지 않고 "이미 올라가 있어요 ✅" 후 자동 진행
+     * 저장소/파일 단계 공통: 완료 여부는 클릭이 아니라 GitHub 실제 상태로 판단한다.
+     * 파일은 존재가 아니라 내용까지 비교한다 (재설치 시 옛 공개키 파일이 남아
+     * 있으면 존재 확인만으로는 영원히 막히기 때문이다).
+     * - 이미 맞으면 열지 않고 "이미 올라가 있어요 ✅" 후 자동 진행
+     * - 내용은 있는데 다르면(MISMATCH) 편집 페이지로 열어 내용을 교체한다
      * - 앱을 껐다 켜서 중간 단계로 돌아와도 끝난 단계는 건너뜀
-     * - 웹 화면에서 커밋만 되고 자동 감지가 실패해도 여기서 넘어감
-     * 큰 버튼은 수동으로 여는 폴백으로 남긴다.
+     * 확인 간격은 파일(raw) 20초/저장소(api) 30초, 제한 시 60초.
+     * 자동 확인이 막혀도 직접 넘어가는 큰 버튼을 항상 보여준다.
      */
     @Composable
     fun VerifiedOpenStep(
-        verifyUrl: String,
+        checkKey: Any,
+        check: suspend () -> GithubApi.Check,
         alreadyDoneText: String,
-        task: WebTask,
-        next: Int
+        newTask: WebTask,
+        editTask: WebTask? = null,
+        next: Int,
+        intervalMs: Long = 20_000L
     ) {
-        var alreadyDone by remember(verifyUrl) { mutableStateOf(false) }
-        LaunchedEffect(verifyUrl) {
+        var lastCheck by remember(checkKey) { mutableStateOf<GithubApi.Check?>(null) }
+        LaunchedEffect(checkKey) {
             while (true) {
-                if (GithubApi.exists(verifyUrl)) {
-                    alreadyDone = true
+                val result = runCatching { check() }
+                    .getOrDefault(GithubApi.Check.NOT_DONE)
+                lastCheck = result
+                if (result == GithubApi.Check.DONE) {
                     delay(1000)
                     go(next)
                     break
                 }
-                delay(3000)
+                delay(
+                    if (result == GithubApi.Check.RATE_LIMITED) 60_000L else intervalMs
+                )
             }
         }
-        if (alreadyDone) {
-            Explain(alreadyDoneText)
-        } else {
-            Spacer(Modifier.height(8.dp))
-            CircularProgressIndicator(modifier = Modifier.size(48.dp))
-            Explain("확인하고 있어요…")
-            Spacer(Modifier.height(8.dp))
-            OpenThenDone(task = task, next = next)
+        when (lastCheck) {
+            GithubApi.Check.DONE -> Explain(alreadyDoneText)
+            null -> {
+                // 첫 확인이 끝나기 전에는 열기 버튼을 보여주지 않는다.
+                // 내용이 다른 파일에 새 파일 URL을 열면 막히기 때문이다.
+                Spacer(Modifier.height(8.dp))
+                CircularProgressIndicator(modifier = Modifier.size(48.dp))
+                Explain("확인하고 있어요…")
+            }
+            else -> {
+                val task = if (lastCheck == GithubApi.Check.MISMATCH && editTask != null) {
+                    editTask
+                } else {
+                    newTask
+                }
+                if (lastCheck == GithubApi.Check.MISMATCH) {
+                    Explain("내용이 달라서 다시 올려야 해요.
+아래 버튼을 누르면 앱이 자동으로 고쳐요.")
+                }
+                Spacer(Modifier.height(8.dp))
+                CircularProgressIndicator(modifier = Modifier.size(48.dp))
+                Explain("확인하고 있어요…")
+                Spacer(Modifier.height(8.dp))
+                OpenThenDone(task = task, next = next)
+            }
+        }
+        // 자동 확인이 막혀도 직접 넘어갈 수 있게 항상 보여준다
+        // (웹 화면을 다녀온 뒤에는 OpenThenDone이 같은 버튼을 보여주므로 중복 방지)
+        if (returnedFrom != screen) {
+            Spacer(Modifier.height(12.dp))
+            PrimaryButton("✅ 다 했어요, 다음으로") { go(next) }
         }
     }
 
@@ -366,16 +432,17 @@ fun WizardScreen(onDone: () -> Unit) {
                 var manualInput by remember { mutableStateOf(false) }
                 val found = foundName
                 if (found != null) {
-                    // 이름 찾음: 잠깐 보여주고 자동으로 다음 단계로
+                    // 이름 찾음: 잠깐 보여주고 자동으로 다음 단계로.
+                    // 이름이 비어 있으면 절대 다음 단계로 넘어가지 않는다.
                     Explain("${found}님, 찾았어요 ✅")
                     Spacer(Modifier.height(16.dp))
-                    PrimaryButton("👉 다음") {
+                    PrimaryButton("👉 다음", enabled = username.value.isNotBlank()) {
                         foundName = null
-                        go(3)
+                        if (username.value.isNotBlank()) go(3)
                     }
                     LaunchedEffect(found) {
                         delay(1000)
-                        if (screen == 2) {
+                        if (screen == 2 && username.value.isNotBlank()) {
                             foundName = null
                             go(3)
                         }
@@ -460,7 +527,17 @@ fun WizardScreen(onDone: () -> Unit) {
                             openGithub("")
                         }
                     } else {
-                        Explain("버튼을 누르면 GitHub 페이지가 열려요.\n구글 계정으로 로그인하면 돼요.\n로그인만 하면 이름은 자동으로 알아내요.")
+                        // 로그인 화면을 다녀왔는데 이름을 못 찾았으면
+                        // 다시 시도와 직접 입력을 크게 보여준다
+                        val detectionFailed = returnedFrom == screen &&
+                            username.value.isBlank()
+                        Explain(
+                            if (detectionFailed) {
+                                "이름을 못 찾았어요 😢\n아래 버튼으로 다시 로그인하거나\n이름을 직접 적어주세요."
+                            } else {
+                                "버튼을 누르면 GitHub 페이지가 열려요.\n구글 계정으로 로그인하면 돼요.\n로그인만 하면 이름은 자동으로 알아내요."
+                            }
+                        )
                         Spacer(Modifier.height(16.dp))
                         PrimaryButton(
                             if (returnedFrom == screen) "👉 다시 열기" else "👉 GitHub 열기"
@@ -473,6 +550,10 @@ fun WizardScreen(onDone: () -> Unit) {
                             } else {
                                 accountsPermissionLauncher.launch(Manifest.permission.GET_ACCOUNTS)
                             }
+                        }
+                        if (detectionFailed) {
+                            Spacer(Modifier.height(12.dp))
+                            PrimaryButton("👉 이름을 직접 적을게요") { manualInput = true }
                         }
                     }
                     if (choices == null) {
@@ -496,18 +577,21 @@ fun WizardScreen(onDone: () -> Unit) {
                 Explain("페이지가 열리면 앱이 자동으로 만들어요.\n잠깐만 기다리세요.")
                 Spacer(Modifier.height(16.dp))
                 VerifiedOpenStep(
-                    verifyUrl = GithubApi.repoUrl(user),
+                    checkKey = "repo-$user",
+                    check = { GithubApi.repoCheck(user) },
                     alreadyDoneText = "이미 만들어져 있어요 ✅",
-                    task = WebTask(
+                    newTask = WebTask(
                         "GitHub에 올리기",
                         "자동으로 만들고 있어요…",
                         "https://github.com/new?name=$repo&visibility=public",
                         autoCreateRepo = repo,
                         autoNext = 4,
-                        verifyUrl = GithubApi.repoUrl(user),
-                        verifyNext = 4
+                        verifyCheck = { GithubApi.repoCheck(user) },
+                        verifyNext = 4,
+                        verifyIntervalMs = 30_000L
                     ),
-                    next = 4
+                    next = 4,
+                    intervalMs = 30_000L
                 )
             }
 
@@ -533,17 +617,46 @@ fun WizardScreen(onDone: () -> Unit) {
                     1 -> ".well-known/appspecific/com.tesla.3p.public-key.pem" to publicKey
                     else -> "auth/callback.html" to REDIRECT_HTML
                 }
+                // 존재가 아니라 내용까지 확인한다. 재설치로 키가 바뀌면
+                // 옛 공개키 파일이 남아 있어도 여기서 걸러진다.
+                val fileCheck: suspend () -> GithubApi.Check = when (index) {
+                    0 -> ({ GithubApi.fileExistsCheck(user, filename) })
+                    1 -> ({
+                        GithubApi.fileContentCheck(user, filename) { body ->
+                            KeyManager.normalizePem(body) ==
+                                KeyManager.normalizePem(Prefs.publicKeyPem)
+                        }
+                    })
+                    else -> ({
+                        GithubApi.fileContentCheck(user, filename) { body ->
+                            body.contains("drivelog://auth-callback")
+                        }
+                    })
+                }
+                val encodedPath = filename.split('/').joinToString("/") { Uri.encode(it) }
                 VerifiedOpenStep(
-                    verifyUrl = GithubApi.fileUrl(user, filename),
+                    checkKey = "file-$user-$filename",
+                    check = fileCheck,
                     alreadyDoneText = "이미 올라가 있어요 ✅",
-                    task = WebTask(
+                    newTask = WebTask(
                         "파일 올리기 ${index + 1} / 3",
                         "자동으로 올리고 있어요…",
                         fileUrl(filename, content),
                         autoCommit = true,
                         autoNext = screen + 1,
-                        verifyUrl = GithubApi.fileUrl(user, filename),
+                        verifyCheck = fileCheck,
                         verifyNext = screen + 1
+                    ),
+                    // 파일은 있는데 내용이 다르면 편집 페이지에서 내용을 교체한다
+                    editTask = WebTask(
+                        "파일 올리기 ${index + 1} / 3",
+                        "자동으로 고치고 있어요…",
+                        "https://github.com/$user/$repo/edit/main/$encodedPath",
+                        autoCommit = true,
+                        autoNext = screen + 1,
+                        verifyCheck = fileCheck,
+                        verifyNext = screen + 1,
+                        editorContent = content
                     ),
                     next = screen + 1
                 )
@@ -612,24 +725,32 @@ fun WizardScreen(onDone: () -> Unit) {
                 }
                 LaunchedEffect(checking) {
                     if (!checking) return@LaunchedEffect
-                    try {
-                        val fetched = TeslaApi.fetchText(
-                            "https://${Prefs.domain}/.well-known/appspecific/com.tesla.3p.public-key.pem"
-                        )
-                        val callbackPage = TeslaApi.fetchText(
-                            "https://${Prefs.domain}/auth/callback.html"
-                        )
-                        if (KeyManager.normalizePem(fetched) == KeyManager.normalizePem(Prefs.publicKeyPem) &&
-                            callbackPage.contains("drivelog://auth-callback")
-                        ) {
-                            go(8)
-                        } else {
-                            failed = true
+                    // Pages 반영이 늦을 수 있어 약 1분간 자동으로 다시 확인한다
+                    var ok = false
+                    for (attempt in 1..6) {
+                        try {
+                            val fetched = TeslaApi.fetchText(
+                                "https://${Prefs.domain}/.well-known/appspecific/com.tesla.3p.public-key.pem"
+                            )
+                            val callbackPage = TeslaApi.fetchText(
+                                "https://${Prefs.domain}/auth/callback.html"
+                            )
+                            if (KeyManager.normalizePem(fetched) == KeyManager.normalizePem(Prefs.publicKeyPem) &&
+                                callbackPage.contains("drivelog://auth-callback")
+                            ) {
+                                ok = true
+                                break
+                            }
+                        } catch (e: Exception) {
+                            // 아직 반영 안 됐거나 연결 문제. 잠시 후 다시 확인한다.
                         }
-                    } catch (e: TeslaApiException) {
+                        if (attempt < 6) delay(10_000)
+                    }
+                    checking = false
+                    if (ok) {
+                        go(8)
+                    } else {
                         failed = true
-                    } finally {
-                        checking = false
                     }
                 }
             }
@@ -677,6 +798,7 @@ fun WizardScreen(onDone: () -> Unit) {
                 val foundBoth = scrapedId.isNotBlank() && scrapedSecret.isNotBlank()
 
                 fun connect() {
+                    val wasScraped = !manualPaste
                     Prefs.clientId = scrapedId.trim()
                     Prefs.clientSecret = scrapedSecret.trim()
                     if (Prefs.partnerRegistered) {
@@ -690,8 +812,15 @@ fun WizardScreen(onDone: () -> Unit) {
                                 TeslaApi.registerPartner(token, Prefs.domain)
                                 Prefs.partnerRegistered = true
                                 go(10)
-                            } catch (e: TeslaApiException) {
-                                error = "연결이 안 됐어요 😢\n아래 버튼을 다시 눌러주세요."
+                            } catch (e: Exception) {
+                                if (wasScraped) {
+                                    // 자동으로 읽은 코드가 틀렸을 수 있다.
+                                    // 직접 붙여넣기 칸을 바로 펼쳐준다.
+                                    manualPaste = true
+                                    error = "코드가 안 맞아요. 직접 붙여넣어 주세요."
+                                } else {
+                                    error = "연결이 안 됐어요 😢\n아래 버튼을 다시 눌러주세요."
+                                }
                             } finally {
                                 busy = false
                             }
@@ -819,7 +948,9 @@ fun WizardScreen(onDone: () -> Unit) {
                 LaunchedEffect(reload) {
                     loading = true
                     try {
-                        vehicles = TeslaApi.listVehicles()
+                        // VIN이 빈 차량은 쓸 수 없으므로 제외한다.
+                        // 전부 비어 있으면 오류로 보고 다시 찾기 버튼을 보여준다.
+                        vehicles = TeslaApi.listVehicles().filter { it.vin.isNotBlank() }
                         error = when {
                             vehicles.isEmpty() ->
                                 "차가 안 보여요 😢\n아래 버튼을 다시 눌러주세요."
@@ -830,7 +961,7 @@ fun WizardScreen(onDone: () -> Unit) {
                             }
                             else -> ""
                         }
-                    } catch (e: TeslaApiException) {
+                    } catch (e: Exception) {
                         error = "차를 못 찾았어요 😢\n아래 버튼을 다시 눌러주세요."
                     } finally {
                         loading = false
@@ -875,9 +1006,17 @@ fun WizardScreen(onDone: () -> Unit) {
                 var batteryOk by remember {
                     mutableStateOf(powerManager.isIgnoringBatteryOptimizations(context.packageName))
                 }
-                // 배터리 화면에서 돌아오면 다시 확인
-                LaunchedEffect(returnedFrom) {
-                    batteryOk = powerManager.isIgnoringBatteryOptimizations(context.packageName)
+                // 배터리 설정 화면에서 돌아오면(ON_RESUME) 다시 확인한다
+                val activity = context as? androidx.activity.ComponentActivity
+                androidx.compose.runtime.DisposableEffect(activity) {
+                    val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                            batteryOk = powerManager
+                                .isIgnoringBatteryOptimizations(context.packageName)
+                        }
+                    }
+                    activity?.lifecycle?.addObserver(observer)
+                    onDispose { activity?.lifecycle?.removeObserver(observer) }
                 }
                 Spacer(Modifier.height(16.dp))
                 if (!batteryOk) {
