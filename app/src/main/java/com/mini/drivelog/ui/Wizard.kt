@@ -367,8 +367,7 @@ fun WizardScreen(onDone: () -> Unit) {
                     newTask
                 }
                 if (lastCheck == GithubApi.Check.MISMATCH) {
-                    Explain("내용이 달라서 다시 올려야 해요.
-아래 버튼을 누르면 앱이 자동으로 고쳐요.")
+                    Explain("내용이 달라서 다시 올려야 해요.\n아래 버튼을 누르면 앱이 자동으로 고쳐요.")
                 }
                 Spacer(Modifier.height(8.dp))
                 CircularProgressIndicator(modifier = Modifier.size(48.dp))
