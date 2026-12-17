@@ -658,6 +658,10 @@ fun teslaCodesScrapeJs(): String = """
  * GitHub 파일 편집 페이지에서 Commit changes를 자동으로 누른다.
  * 1) 커밋 다이얼로그가 떠 있으면 그 안의 확인 버튼을 누른다.
  * 2) 아니면 편집 화면의 Commit changes 버튼을 누른다 (활성화된 경우만).
+ * 한 번만 누르고 끝내지 않는다: 눌렀는데도 편집 페이지에 남아 있고
+ * 버튼이 여전히 활성화돼 있으면 3초 뒤 다시 누른다.
+ * React가 .click()만으로는 반응하지 않는 경우가 있어
+ * mousedown/mouseup/click 전체 마우스 이벤트를 순서대로 보낸다.
  * 반환값: "dialog" / "clicked" / "disabled" / "notfound"
  */
 private const val GITHUB_COMMIT_JS = """
@@ -674,26 +678,38 @@ private const val GITHUB_COMMIT_JS = """
     }
     return null;
   }
-  function press(btn, flag) {
+  function realClick(el) {
+    var opts = {bubbles: true, cancelable: true, view: window};
+    el.dispatchEvent(new MouseEvent('mousedown', opts));
+    el.dispatchEvent(new MouseEvent('mouseup', opts));
+    el.dispatchEvent(new MouseEvent('click', opts));
+    el.click();
+  }
+  function press(btn, stampKey) {
     btn.scrollIntoView({block: 'center', behavior: 'smooth'});
     btn.style.outline = '5px solid #2EA043';
     btn.style.outlineOffset = '3px';
-    if (!window[flag]) {
-      window[flag] = true;
-      setTimeout(function() { btn.click(); }, 800);
-    }
+    var now = Date.now();
+    // 마지막으로 누른 지 3초가 안 됐으면 기다린다. 3초가 지났는데도
+    // 아직 이 페이지에 버튼이 활성화된 채 남아 있으면 다시 누른다.
+    if (window[stampKey] && now - window[stampKey] < 3000) return;
+    window[stampKey] = now;
+    setTimeout(function() {
+      if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return;
+      realClick(btn);
+    }, 800);
   }
   // 다이얼로그 확인 버튼 먼저
   var dlgs = document.querySelectorAll('[role=dialog], dialog');
   for (var d = 0; d < dlgs.length; d++) {
     if (!visible(dlgs[d])) continue;
     var db = findCommit(dlgs[d]);
-    if (db && !db.disabled) { press(db, '__dlDialogClicked'); return 'dialog'; }
+    if (db && !db.disabled) { press(db, '__dlDialogLastClick'); return 'dialog'; }
   }
   var btn = findCommit(document);
   if (!btn) return 'notfound';
   if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return 'disabled';
-  press(btn, '__dlCommitClicked');
+  press(btn, '__dlCommitLastClick');
   return 'clicked';
 })();
 """

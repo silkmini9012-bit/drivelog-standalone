@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.mini.drivelog.data.GithubApi
 import com.mini.drivelog.data.KeyManager
 import com.mini.drivelog.data.Prefs
 import com.mini.drivelog.data.TeslaApi
@@ -96,7 +97,11 @@ private data class WebTask(
     // true면 테슬라 등록 폼 제출 버튼을 자동으로 눌러준다
     val teslaAutoSubmit: Boolean = false,
     // 자동 동작 완료 시 넘어갈 화면 번호 (null이면 수동 닫기)
-    val autoNext: Int? = null
+    val autoNext: Int? = null,
+    // GitHub 공개 API 확인 주소. 200이 되면 클릭 감지와 무관하게
+    // 웹 화면을 닫고 verifyNext 화면으로 자동 진행한다.
+    val verifyUrl: String? = null,
+    val verifyNext: Int? = null
 )
 
 @Composable
@@ -186,6 +191,23 @@ fun WizardScreen(onDone: () -> Unit) {
     }
 
     webTask?.let { task ->
+        // 웹 화면이 열려 있는 동안에도 GitHub에 실제로 올라갔는지 3초마다 확인한다.
+        // 커밋이 됐으면 클릭/이동 감지가 실패해도 여기서 닫고 다음 단계로 넘어간다.
+        val verifyUrl = task.verifyUrl
+        val verifyNext = task.verifyNext
+        if (verifyUrl != null && verifyNext != null) {
+            LaunchedEffect(verifyUrl) {
+                while (true) {
+                    if (GithubApi.exists(verifyUrl)) {
+                        webTask = null
+                        returnedFrom = -1
+                        go(verifyNext)
+                        break
+                    }
+                    delay(3000)
+                }
+            }
+        }
         WebGuideScreen(
             title = task.title,
             guide = task.guide,
@@ -256,6 +278,44 @@ fun WizardScreen(onDone: () -> Unit) {
             SecondaryButton("다시 열기") { webTask = task }
         } else {
             PrimaryButton(openLabel) { webTask = task }
+        }
+    }
+
+    /**
+     * 저장소/파일 단계 공통: 완료 여부는 클릭이 아니라 GitHub에 실제로
+     * 존재하는지로 판단한다. 화면이 보이는 동안 3초마다 확인하므로
+     * - 이미 올라가 있으면 열지 않고 "이미 올라가 있어요 ✅" 후 자동 진행
+     * - 앱을 껐다 켜서 중간 단계로 돌아와도 끝난 단계는 건너뜀
+     * - 웹 화면에서 커밋만 되고 자동 감지가 실패해도 여기서 넘어감
+     * 큰 버튼은 수동으로 여는 폴백으로 남긴다.
+     */
+    @Composable
+    fun VerifiedOpenStep(
+        verifyUrl: String,
+        alreadyDoneText: String,
+        task: WebTask,
+        next: Int
+    ) {
+        var alreadyDone by remember(verifyUrl) { mutableStateOf(false) }
+        LaunchedEffect(verifyUrl) {
+            while (true) {
+                if (GithubApi.exists(verifyUrl)) {
+                    alreadyDone = true
+                    delay(1000)
+                    go(next)
+                    break
+                }
+                delay(3000)
+            }
+        }
+        if (alreadyDone) {
+            Explain(alreadyDoneText)
+        } else {
+            Spacer(Modifier.height(8.dp))
+            CircularProgressIndicator(modifier = Modifier.size(48.dp))
+            Explain("확인하고 있어요…")
+            Spacer(Modifier.height(8.dp))
+            OpenThenDone(task = task, next = next)
         }
     }
 
@@ -435,13 +495,17 @@ fun WizardScreen(onDone: () -> Unit) {
                 StepHeader(4, TOTAL_SCREENS, "GitHub에 올리기", "")
                 Explain("페이지가 열리면 앱이 자동으로 만들어요.\n잠깐만 기다리세요.")
                 Spacer(Modifier.height(16.dp))
-                OpenThenDone(
+                VerifiedOpenStep(
+                    verifyUrl = GithubApi.repoUrl(user),
+                    alreadyDoneText = "이미 만들어져 있어요 ✅",
                     task = WebTask(
                         "GitHub에 올리기",
                         "자동으로 만들고 있어요…",
                         "https://github.com/new?name=$repo&visibility=public",
                         autoCreateRepo = repo,
-                        autoNext = 4
+                        autoNext = 4,
+                        verifyUrl = GithubApi.repoUrl(user),
+                        verifyNext = 4
                     ),
                     next = 4
                 )
@@ -469,13 +533,17 @@ fun WizardScreen(onDone: () -> Unit) {
                     1 -> ".well-known/appspecific/com.tesla.3p.public-key.pem" to publicKey
                     else -> "auth/callback.html" to REDIRECT_HTML
                 }
-                OpenThenDone(
+                VerifiedOpenStep(
+                    verifyUrl = GithubApi.fileUrl(user, filename),
+                    alreadyDoneText = "이미 올라가 있어요 ✅",
                     task = WebTask(
                         "파일 올리기 ${index + 1} / 3",
                         "자동으로 올리고 있어요…",
                         fileUrl(filename, content),
                         autoCommit = true,
-                        autoNext = screen + 1
+                        autoNext = screen + 1,
+                        verifyUrl = GithubApi.fileUrl(user, filename),
+                        verifyNext = screen + 1
                     ),
                     next = screen + 1
                 )
