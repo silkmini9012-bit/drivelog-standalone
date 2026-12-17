@@ -104,6 +104,8 @@ private data class WebTask(
     val pagesAuto: Boolean = false,
     // true면 테슬라 등록 폼 제출 버튼을 자동으로 눌러준다
     val teslaAutoSubmit: Boolean = false,
+    // true면 테슬라 화면마다 "지금 할 일"을 큰 노란 글씨로 안내한다
+    val teslaGuide: Boolean = false,
     // 자동 동작 완료 시 넘어갈 화면 번호 (null이면 수동 닫기)
     val autoNext: Int? = null,
     // GitHub 실제 상태 확인. DONE이 되면 클릭 감지와 무관하게
@@ -153,15 +155,22 @@ private fun GithubDeviceLogin(onSuccess: (String) -> Unit) {
     var deviceCode by remember { mutableStateOf<GithubDeviceApi.DeviceCode?>(null) }
     var deviceError by remember { mutableStateOf("") }
     var deviceRetry by remember { mutableIntStateOf(0) }
+    var deadlineMs by remember { mutableStateOf(0L) }
+    var minutesLeft by remember { mutableIntStateOf(15) }
+    var opened by remember { mutableStateOf(false) }
+    fun copyCode(code: String) {
+        clipboard.setText(androidx.compose.ui.text.AnnotatedString(code))
+    }
     LaunchedEffect(deviceRetry) {
         deviceCode = null
         deviceError = ""
         val result = GithubDeviceApi.requestDeviceCode()
         if (result.code != null) {
             deviceCode = result.code
-            clipboard.setText(androidx.compose.ui.text.AnnotatedString(result.code.userCode))
+            deadlineMs = System.currentTimeMillis() + result.code.expiresInSec * 1000L
+            copyCode(result.code.userCode)
         } else {
-            deviceError = "코드를 못 받았어요.\n다시 눌러주세요.\n(${result.detail})"
+            deviceError = "인터넷 연결을 확인하고\n아래 버튼을 눌러주세요."
         }
     }
     val code = deviceCode
@@ -170,52 +179,89 @@ private fun GithubDeviceLogin(onSuccess: (String) -> Unit) {
         LaunchedEffect(code) {
             val result = GithubDeviceApi.pollForToken(code)
             if (result.success && Prefs.githubUsername.isNotBlank()) {
+                // 크롬에 남아 있지 않게 앱을 앞으로 데려온다
+                bringAppToFront(context)
                 onSuccess(Prefs.githubUsername)
+            } else if (result.detail == "expired") {
+                // 시간이 지나면 묻지 않고 새 코드를 받는다 (새 코드는 다시 복사됨)
+                deviceRetry++
             } else {
                 deviceError = when (result.detail) {
-                    "expired" -> "코드가 만료됐어요.\n새 코드를 받아주세요."
-                    "denied" -> "허용이 안 됐어요.\n다시 해주세요."
-                    else -> "로그인이 안 됐어요.\n다시 해주세요.\n(${result.detail})"
+                    "denied" -> "허락이 안 됐어요.\n다시 해볼게요."
+                    else -> "로그인이 안 됐어요.\n다시 해볼게요."
                 }
             }
         }
+        LaunchedEffect(code, deadlineMs) {
+            while (true) {
+                minutesLeft = (((deadlineMs - System.currentTimeMillis()) / 60_000L) + 1)
+                    .toInt().coerceAtLeast(0)
+                delay(20_000)
+            }
+        }
     }
+    HandsOnBadge()
     when {
         deviceError.isNotEmpty() -> {
             Explain(deviceError)
             Spacer(Modifier.height(16.dp))
-            PrimaryButton("👉 새 코드 받기") { deviceRetry++ }
+            PrimaryButton("👉 다시 하기") { deviceRetry++ }
         }
         code != null -> {
-            Explain("GitHub 로그인이 한 번 필요해요.\n아래 코드는 이미 복사돼 있어요.")
+            Explain("GitHub에 한 번만 허락해 주세요.\n그다음은 앱이 다 해요.")
+            BigCode(code.userCode)
             Text(
-                code.userCode,
-                fontSize = 44.sp,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 4.sp,
+                "이 글자는 이미 복사돼 있어요 · ${minutesLeft}분 안에 해주세요",
+                fontSize = 16.sp,
                 textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                modifier = Modifier.fillMaxWidth()
             )
-            PrimaryButton("👉 크롬 열기") {
-                clipboard.setText(androidx.compose.ui.text.AnnotatedString(code.userCode))
+            Spacer(Modifier.height(12.dp))
+            PrimaryButton(if (opened) "👉 크롬 다시 열기" else "👉 크롬 열기") {
+                copyCode(code.userCode)
+                opened = true
                 openChromeCustomTab(context, code.verificationUri)
             }
-            Explain(
-                "① 첫 번째 칸을 길게 눌러 '붙여넣기'\n" +
-                    "② Continue → 초록색 Authorize\n" +
-                    "(직접 칠 땐 키보드를 영어로)"
+            Spacer(Modifier.height(12.dp))
+            Text(
+                "크롬에서 이렇게 하세요",
+                fontSize = 20.sp,
+                fontWeight = FontWeight.Bold,
+                modifier = Modifier.fillMaxWidth(),
+                textAlign = TextAlign.Center
             )
-            Spacer(Modifier.height(8.dp))
-            CircularProgressIndicator(modifier = Modifier.size(40.dp))
-            Explain("허용하면 앱이 자동으로 이어서 해요…")
-            SecondaryButton("코드 다시 복사") {
-                clipboard.setText(androidx.compose.ui.text.AnnotatedString(code.userCode))
+            StepCard(
+                1,
+                "로그인 화면이 나오면\n'Continue with Google'을 누르고\n내 구글 계정을 고르세요.\n(이미 로그인돼 있으면 건너뛰어요)"
+            )
+            StepCard(2, "첫 번째 네모 칸을 꾹 누르고\n'붙여넣기'를 누르세요.") {
+                Column {
+                    FakeCodeBoxes()
+                    Spacer(Modifier.height(6.dp))
+                    FakePastePopup()
+                }
             }
+            StepCard(3, "초록색 버튼을 누르세요.") { FakeButton("Continue") }
+            StepCard(4, "한 번 더 초록색 버튼을 누르세요.") { FakeButton("Authorize") }
+            StepCard(5, "끝! 앱으로 저절로 돌아와요.")
+            Spacer(Modifier.height(8.dp))
+            CircularProgressIndicator(modifier = Modifier.size(36.dp))
+            Explain("허락하면 바로 다음으로 넘어가요…")
+            SecondaryButton("붙여넣기가 안 돼요 (글자 다시 복사)") { copyCode(code.userCode) }
+            Text(
+                "그래도 안 되면 키보드를 영어(A)로 바꾸고\n위의 글자를 그대로 쳐주세요.",
+                fontSize = 16.sp,
+                lineHeight = 22.sp,
+                textAlign = TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                modifier = Modifier.fillMaxWidth()
+            )
         }
         else -> {
             Spacer(Modifier.height(24.dp))
             CircularProgressIndicator(modifier = Modifier.size(56.dp))
-            Explain("코드를 받고 있어요…")
+            Explain("준비하고 있어요…")
         }
     }
 }
@@ -487,6 +533,7 @@ fun WizardScreen(onDone: () -> Unit) {
             githubAutoCreateRepo = task.autoCreateRepo,
             githubPagesAuto = task.pagesAuto,
             teslaAutoSubmit = task.teslaAutoSubmit,
+            teslaGuide = task.teslaGuide,
             githubEditorContent = task.editorContent,
             // 수동 완료 버튼은 항상 보여주되, 검증(DONE 2회)을 통과해야만
             // 넘어간다. 안 됐으면 머물면서 초록 버튼을 누르라고 안내한다.
@@ -921,9 +968,27 @@ fun WizardScreen(onDone: () -> Unit) {
             // ------------------------------------------------ 0. 시작
             0 -> {
                 StepHeader(1, TOTAL_SCREENS, "안녕하세요 👋", "")
-                Explain("테슬라 운전 기록을\n폰만으로 기록해요.\n컴퓨터는 필요 없어요.")
+                Explain("테슬라 운전 기록을\n폰만으로 기록해요.\n처음 한 번만 15분쯤 걸려요.")
+                Text(
+                    "시작 전에 이것만 준비해 주세요",
+                    fontSize = 21.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp)
+                )
+                PrepRow("🚗", "테슬라 계정 이메일·비밀번호", "차가 등록된 계정이에요 (테슬라 앱에 로그인하는 그 계정)")
+                PrepRow("🔐", "테슬라 2단계 인증 켜기", "테슬라 앱 → 계정 설정 → 보안 → '다단계 인증'을 켜두세요. 로그인할 때 6자리 숫자를 물어봐요")
+                PrepRow("💳", "해외 결제되는 카드", "테슬라가 카드 등록을 요구해요. 매달 10달러까지는 무료라 보통 돈이 안 나가요")
+                PrepRow("🟢", "구글 계정", "GitHub(무료 저장 공간)에 구글로 로그인해요. 없으면 그 자리에서 만들어져요")
                 Spacer(Modifier.height(16.dp))
-                PrimaryButton("👉 시작하기") { go(1) }
+                PrimaryButton("👉 준비됐어요, 시작하기") { go(1) }
+                Text(
+                    "중간에 앱을 꺼도 다음에 그 자리부터 이어서 해요.",
+                    fontSize = 16.sp,
+                    textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
+                    modifier = Modifier.fillMaxWidth().padding(top = 8.dp)
+                )
             }
 
             // ------------------------------------------------ 1. 준비 (자동)
@@ -1483,7 +1548,8 @@ fun WizardScreen(onDone: () -> Unit) {
                         "https://developer.tesla.com/request",
                         autofill = teslaDevAutofillJs(Prefs.domain),
                         scrapeCodes = true,
-                        teslaAutoSubmit = true
+                        teslaAutoSubmit = true,
+                        teslaGuide = true
                     ),
                     next = 9,
                     autoOpenOnEntry = true
@@ -1582,12 +1648,24 @@ fun WizardScreen(onDone: () -> Unit) {
                     SecondaryButton("자동으로 못 찾았으면 여기를 누르세요") { manualPaste = true }
                 } else {
                     // 숨은 폴백: 자동 찾기가 실패했을 때만 직접 붙여넣는다
-                    Explain("테슬라 페이지에 나온\n두 개의 코드를 붙여넣으세요.")
+                    HandsOnBadge()
+                    StepCard(1, "위 '테슬라 페이지 열기'로 들어가서\n내 앱(DriveLog …)을 누르세요.")
+                    StepCard(2, "'Client ID' 옆 복사 버튼을 누르고\n돌아와서 첫 번째 칸의 '붙여넣기'를 누르세요.")
+                    StepCard(3, "'Client Secret'도 같은 방법으로\n두 번째 칸에 붙여넣으세요.\n(Secret은 눈 모양을 눌러야 보일 수 있어요)")
+                    PrimaryButton("👉 테슬라 페이지 열기") {
+                        webTask = WebTask(
+                            "연결하기",
+                            "Client ID와 Secret을 복사하세요",
+                            "https://developer.tesla.com/dashboard",
+                            scrapeCodes = true,
+                            teslaGuide = true
+                        )
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
                             value = scrapedId,
                             onValueChange = { scrapedId = it },
-                            label = { Text("첫 번째 코드", fontSize = 16.sp) },
+                            label = { Text("Client ID", fontSize = 16.sp) },
                             singleLine = true,
                             textStyle = TextStyle(fontSize = 18.sp),
                             modifier = Modifier.weight(1f).height(72.dp)
@@ -1601,7 +1679,7 @@ fun WizardScreen(onDone: () -> Unit) {
                         OutlinedTextField(
                             value = scrapedSecret,
                             onValueChange = { scrapedSecret = it },
-                            label = { Text("두 번째 코드", fontSize = 16.sp) },
+                            label = { Text("Client Secret", fontSize = 16.sp) },
                             singleLine = true,
                             textStyle = TextStyle(fontSize = 18.sp),
                             modifier = Modifier.weight(1f).height(72.dp)
@@ -1640,7 +1718,8 @@ fun WizardScreen(onDone: () -> Unit) {
                     webTask = WebTask(
                         "테슬라 로그인하기",
                         "로그인하고 허용만 눌러주세요",
-                        url
+                        url,
+                        teslaGuide = true
                     )
                 }
 

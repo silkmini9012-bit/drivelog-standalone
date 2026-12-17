@@ -91,6 +91,9 @@ fun WebGuideScreen(
     // true면 테슬라 개발자 등록 폼 제출 버튼을 자동으로 눌러준다
     // (필수 칸이 비어 있으면 누르지 않고 안내만 바꾼다)
     teslaAutoSubmit: Boolean = false,
+    // true면 테슬라 로그인/등록/허용 화면에서 "지금 할 일"을 큰 노란 글씨로
+    // 화면마다 알려주고, 직접 적어야 할 칸을 노랗게 칠해 보여준다.
+    teslaGuide: Boolean = false,
     // 기존 파일 내용을 이 값으로 바꿔야 할 때(재설치로 키가 바뀐 경우 등)
     // 편집기 내용을 이 값으로 교체한 뒤 자동 커밋한다.
     githubEditorContent: String? = null,
@@ -116,6 +119,9 @@ fun WebGuideScreen(
     }
     // 안내 문구. Google 버튼을 못 찾으면 폴백 문구로 바뀐다.
     var guideText by remember { mutableStateOf(guide) }
+    // 테슬라 화면용 큰 안내 (노란 바)
+    var bigText by remember { mutableStateOf("") }
+    var bigHandsOn by remember { mutableStateOf(false) }
 
     // 로그인된 GitHub 이름 자동 감지 (한 번만 알린다)
     fun detectGithubUsername(view: WebView?) {
@@ -185,6 +191,7 @@ fun WebGuideScreen(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
             )
         }
+        if (bigText.isNotEmpty()) BigInstruction(bigText, bigHandsOn)
         if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
 
         val webView = remember {
@@ -595,6 +602,37 @@ fun WebGuideScreen(
                             "submitted" -> "다음 화면으로 넘어가요…"
                             else -> guideText
                         }
+                    }
+                }
+            }
+        }
+        // 테슬라 화면마다 "지금 할 일"을 알려준다 (어르신용 큰 안내)
+        if (teslaGuide) {
+            LaunchedEffect(Unit) {
+                while (true) {
+                    delay(1200)
+                    webView.evaluateJavascript(TESLA_GUIDE_JS) { result ->
+                        val status = result?.trim()?.trim('"').orEmpty()
+                        val kind = status.substringBefore(':')
+                        val n = status.substringAfter(':', "").toIntOrNull() ?: 0
+                        val (text, handsOn) = when (kind) {
+                            "email" -> "테슬라 계정 이메일을 적고\n'다음' 버튼을 누르세요" to true
+                            "password" -> "비밀번호를 적고\n'로그인' 버튼을 누르세요" to true
+                            "mfa" -> "인증 앱(또는 문자)에 나온\n숫자 6자리를 적어주세요" to true
+                            "captcha" -> "'로봇이 아닙니다' 칸을\n눌러주세요" to true
+                            "consent-check" -> "노란 네모 칸 ${n}개를 눌러 체크하고\n아래 '허용(Allow)'을 누르세요" to true
+                            "consent-allow" -> "노랗게 표시된\n'허용(Allow)' 버튼을 누르세요" to true
+                            "form-empty" -> (if (teslaAutoSubmit)
+                                "노란 칸 ${n}개만 직접 적어주세요\n다 적으면 앱이 '다음'을 눌러요"
+                            else "노란 칸 ${n}개를 적어주세요") to true
+                            "form-full" -> (if (teslaAutoSubmit)
+                                "잘 채워졌어요. 앱이 넘기는 중이에요…" else "") to false
+                            "billing" -> "카드 정보는 직접 넣어주세요\n매달 10달러까지는 무료예요" to true
+                            "loading" -> "잠시만 기다려 주세요…" to false
+                            else -> "" to false
+                        }
+                        bigText = text
+                        bigHandsOn = handsOn
                     }
                 }
             }
@@ -1282,3 +1320,77 @@ fun googleEmailFillJs(email: String): String {
   })();
   """.trimIndent()
 }
+
+
+/**
+ * 테슬라 로그인/개발자 등록/권한 허용 화면에서 지금 사람이 할 일을 알아낸다.
+ * 직접 적어야 할 빈 칸과 눌러야 할 버튼은 노랗게 칠해 보여준다 (누르지는 않는다).
+ * 반환: email / password / mfa / captcha / consent-check:N / consent-allow /
+ *       form-empty:N / form-full / billing / loading / other
+ */
+private const val TESLA_GUIDE_JS = """
+(function() {
+  function vis(e) { var r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }
+  function q(sel) { return Array.prototype.filter.call(document.querySelectorAll(sel), vis); }
+  function mark(e) {
+    if (!e || e.getAttribute('data-dl-mark')) return;
+    e.setAttribute('data-dl-mark', '1');
+    e.setAttribute('data-dl-old', e.style.cssText || '');
+    e.style.outline = '4px solid #FFD43B';
+    e.style.outlineOffset = '2px';
+    e.style.backgroundColor = '#FFF7CC';
+  }
+  // 채워진 칸은 노란색을 지운다
+  q('[data-dl-mark]').forEach(function(e) {
+    var filled = (e.type === 'checkbox') ? e.checked : (e.value && String(e.value).trim());
+    var box = e.querySelector ? e.querySelector('input[type=checkbox]') : null;
+    if (box) filled = box.checked;
+    if (filled) {
+      e.style.cssText = e.getAttribute('data-dl-old') || '';
+      e.removeAttribute('data-dl-mark');
+    }
+  });
+  if (!document.body) return 'loading';
+  var host = location.host;
+  var text = (document.body.innerText || '').toLowerCase();
+  if (host.indexOf('auth.tesla.com') >= 0 || host.indexOf('fleet-auth') >= 0) {
+    if (q('input[type=password]').length) return 'password';
+    var otp = q('input[autocomplete=one-time-code], input[inputmode=numeric], input[name*=passcode], input[maxlength="6"], input[maxlength="1"]');
+    if (otp.length) { otp.forEach(mark); return 'mfa'; }
+    var email = q('input[type=email], input[name=identity], input[name=email]');
+    if (email.length) { email.forEach(mark); return 'email'; }
+    var allow = q('button, input[type=submit]').filter(function(b) {
+      return /allow|authorize|허용|동의/i.test(b.innerText || b.value || '');
+    });
+    if (allow.length) {
+      var un = q('input[type=checkbox]').filter(function(b) { return !b.checked; });
+      un.forEach(function(b) { mark(b.closest('label') || b.parentElement || b); });
+      allow.forEach(function(b) { b.style.outline = '5px solid #FFD43B'; b.style.outlineOffset = '3px'; });
+      return un.length ? 'consent-check:' + un.length : 'consent-allow';
+    }
+    if (/captcha|robot|로봇/.test(text)) return 'captcha';
+    return 'other';
+  }
+  if (host.indexOf('developer.tesla.com') >= 0) {
+    if (q('iframe[src*="stripe"], iframe[name*="stripe"], iframe[title*="payment" i]').length) return 'billing';
+    var fields = q('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=search]):not([type=password]), textarea, select');
+    if (fields.length < 2) return 'other';
+    var empty = fields.filter(function(e) { return !e.value || !String(e.value).trim(); });
+    var boxes = q('input[type=checkbox][required], input[type=checkbox][aria-required="true"]')
+      .filter(function(b) { return !b.checked; });
+    empty.forEach(mark);
+    boxes.forEach(function(b) { mark(b.closest('label') || b.parentElement || b); });
+    var n = empty.length + boxes.length;
+    if (n > 0) {
+      var first = empty[0] || boxes[0];
+      if (window.__dlFirstEmpty !== first) {
+        window.__dlFirstEmpty = first;
+        first.scrollIntoView({block: 'center', behavior: 'smooth'});
+      }
+      return 'form-empty:' + n;
+    }
+    return 'form-full';
+  }
+  return 'other';
+})();
+"""
