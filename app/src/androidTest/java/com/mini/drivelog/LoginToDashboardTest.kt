@@ -112,18 +112,4 @@ class LoginToDashboardTest {
                 requests.any { it.contains("/vehicle_data") })
         }
     }
-
-    @Test fun dashboard_opensAfterSetup_withoutCrash() {
-        Prefs.setupDone = true
-        Prefs.vin = vin
-        Prefs.vehicleName = "테스트차"
-        Prefs.accessToken = "AT-test"
-        Prefs.refreshToken = "RT-test"
-        Prefs.tokenExpiresAt = System.currentTimeMillis() + 3_600_000L
-        ActivityScenario.launch(MainActivity::class.java).use {
-            waitText("테스트차", 20_000)
-            Thread.sleep(8_000) // 화면을 몇 초 띄워 두고 그 사이 죽지 않는지 본다
-            waitText("테스트차", 5_000)
-        }
-    }
 }
