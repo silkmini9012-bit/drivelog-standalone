@@ -100,25 +100,25 @@ fun MainScreens(onRerunWizard: () -> Unit) {
                     selected = tab == 0,
                     onClick = { tab = 0; selectedDrive = null },
                     icon = { Icon(Icons.Default.Dashboard, contentDescription = null) },
-                    label = { Text("대시보드") }
+                    label = { Text("내 차", fontSize = 15.sp) }
                 )
                 NavigationBarItem(
                     selected = tab == 1,
                     onClick = { tab = 1 },
                     icon = { Icon(Icons.Default.DirectionsCar, contentDescription = null) },
-                    label = { Text("주행") }
+                    label = { Text("운전 기록", fontSize = 15.sp) }
                 )
                 NavigationBarItem(
                     selected = tab == 2,
                     onClick = { tab = 2; selectedDrive = null },
                     icon = { Icon(Icons.Default.EvStation, contentDescription = null) },
-                    label = { Text("충전") }
+                    label = { Text("충전 기록", fontSize = 15.sp) }
                 )
                 NavigationBarItem(
                     selected = tab == 3,
                     onClick = { tab = 3; selectedDrive = null },
                     icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                    label = { Text("설정") }
+                    label = { Text("설정", fontSize = 15.sp) }
                 )
             }
         }
@@ -174,11 +174,6 @@ private fun DashboardScreen() {
             style = MaterialTheme.typography.headlineMedium,
             fontWeight = FontWeight.Bold
         )
-        Text(
-            Prefs.vin,
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-        )
         Spacer(Modifier.height(16.dp))
 
         InfoCard {
@@ -186,27 +181,27 @@ private fun DashboardScreen() {
                 Icon(Icons.Default.BatteryChargingFull, contentDescription = null)
                 Spacer(Modifier.padding(horizontal = 4.dp))
                 Text(
-                    if (Prefs.lastBatteryLevel >= 0) "배터리 ${Prefs.lastBatteryLevel}%" else "배터리 정보 없음",
-                    fontSize = 20.sp,
+                    if (Prefs.lastBatteryLevel >= 0) "배터리 ${Prefs.lastBatteryLevel}%" else "배터리 확인 전",
+                    fontSize = 26.sp,
                     fontWeight = FontWeight.Bold
                 )
             }
             Spacer(Modifier.height(8.dp))
             val stateText = when (Prefs.lastVehicleState) {
-                "driving" -> "주행 중"
-                "charging" -> "충전 중"
+                "driving" -> "운전 중 🚗"
+                "charging" -> "충전 중 ⚡"
                 "parked" -> "주차 중"
-                "asleep" -> "수면 중"
-                "offline" -> "오프라인"
+                "asleep" -> "자고 있어요 😴"
+                "offline" -> "연결 안 됨"
                 else -> "확인 전"
             }
-            Text("상태: $stateText", fontSize = 16.sp)
+            Text("지금: $stateText", fontSize = 20.sp)
             if (Prefs.lastOdometerKm >= 0) {
-                Text("누적 주행거리: ${"%,.0f".format(Prefs.lastOdometerKm)} km", fontSize = 16.sp)
+                Text("지금까지 달린 거리: ${"%,.0f".format(Prefs.lastOdometerKm)} km", fontSize = 20.sp)
             }
             if (Prefs.lastSyncAt > 0) {
                 Text(
-                    "마지막 동기화: ${fmtDateTime(Prefs.lastSyncAt)}",
+                    "마지막으로 확인한 때: ${fmtDateTime(Prefs.lastSyncAt)}",
                     fontSize = 14.sp,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
                 )
@@ -224,10 +219,10 @@ private fun DashboardScreen() {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("주행 기록 수집", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text("자동으로 기록하기", fontWeight = FontWeight.Bold, fontSize = 20.sp)
                     Text(
-                        "주행/충전 중 30초, 주차 중 2분, 수면 중 10분 간격으로 확인합니다. 차를 깨우지 않습니다.",
-                        fontSize = 13.sp,
+                        "켜 두면 운전할 때마다 저절로 기록돼요.",
+                        fontSize = 16.sp,
                         color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
                     )
                 }
@@ -264,13 +259,13 @@ private fun DashboardScreen() {
                     )
                 }
             },
-            modifier = Modifier.fillMaxWidth().height(48.dp)
+            modifier = Modifier.fillMaxWidth().height(64.dp)
         ) {
-            Text("배터리 최적화 제외하기 (기록 누락 방지)")
+            Text("기록이 빠지지 않게 하기", fontSize = 19.sp, fontWeight = FontWeight.Bold)
         }
         Text(
-            "폰이 꺼져 있거나 앱이 강제 종료되면 그 시간의 주행은 기록되지 않습니다.",
-            fontSize = 12.sp,
+            "폰이 꺼져 있으면 그때 운전한 건 기록이 안 돼요.",
+            fontSize = 15.sp,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f),
             modifier = Modifier.padding(top = 8.dp)
         )
@@ -285,9 +280,9 @@ private fun DriveListScreen(onSelect: (Drive) -> Unit) {
     val drives = remember { DriveDb.get(context).listDrives() }
     if (drives.isEmpty()) {
         Column(Modifier.fillMaxSize().padding(20.dp)) {
-            Text("아직 주행 기록이 없습니다.", fontSize = 16.sp)
+            Text("아직 운전 기록이 없어요.", fontSize = 21.sp, fontWeight = FontWeight.Bold)
             Text(
-                "수집이 켜진 상태에서 차를 운행하면 자동으로 쌓입니다.",
+                "차를 운전하면 저절로 쌓여요.",
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
             )
         }
@@ -381,7 +376,7 @@ private fun DriveDetailScreen(drive: Drive, onBack: () -> Unit) {
         Spacer(Modifier.height(12.dp))
         if (positions.isEmpty()) {
             Text(
-                "이 주행에는 위치 기록이 없습니다.",
+                "이 운전은 지도 기록이 없어요.",
                 modifier = Modifier.padding(horizontal = 20.dp),
                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
             )
@@ -440,7 +435,7 @@ private fun ChargeListScreen() {
     val charges = remember { DriveDb.get(context).listCharges() }
     if (charges.isEmpty()) {
         Column(Modifier.fillMaxSize().padding(20.dp)) {
-            Text("아직 충전 기록이 없습니다.", fontSize = 16.sp)
+            Text("아직 충전 기록이 없어요.", fontSize = 21.sp, fontWeight = FontWeight.Bold)
         }
         return
     }
@@ -508,22 +503,14 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
         Spacer(Modifier.height(16.dp))
 
         InfoCard {
-            Text("연결 정보", fontWeight = FontWeight.Bold)
-            Spacer(Modifier.height(6.dp))
-            Text("주소: https://${Prefs.domain}", fontSize = 14.sp)
-            Text("차량: ${Prefs.vehicleName} (${Prefs.vin})", fontSize = 14.sp)
-            Text(
-                "Client Secret과 토큰은 이 폰 안에 암호화되어 저장됩니다.",
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
-            )
+            Text("연결된 차: ${Prefs.vehicleName}", fontWeight = FontWeight.Bold, fontSize = 19.sp)
         }
 
         Spacer(Modifier.height(8.dp))
         OutlinedButton(
             onClick = onRerunWizard,
-            modifier = Modifier.fillMaxWidth().height(48.dp)
-        ) { Text("설정 마법사 다시 실행") }
+            modifier = Modifier.fillMaxWidth().height(64.dp)
+        ) { Text("처음 설정 다시 하기", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
 
         Spacer(Modifier.height(8.dp))
         OutlinedButton(
@@ -542,11 +529,11 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
                 }
                 context.startActivity(Intent.createChooser(intent, "주행 기록 CSV 공유"))
             },
-            modifier = Modifier.fillMaxWidth().height(48.dp)
-        ) { Text("주행 기록 CSV 내보내기") }
+            modifier = Modifier.fillMaxWidth().height(64.dp)
+        ) { Text("운전 기록 파일로 보내기", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
 
         Spacer(Modifier.height(16.dp))
-        Text("배터리 용량 (kWh, 에너지 사용량 추정용)", fontWeight = FontWeight.SemiBold)
+        Text("배터리 크기 (모르면 그대로 두세요)", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
@@ -559,16 +546,15 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
             Button(onClick = {
                 capacity.toDoubleOrNull()?.let {
                     Prefs.batteryCapacityKwh = it
-                    message = "저장했습니다."
+                    message = "저장했어요."
                 }
             }) { Text("저장") }
         }
 
         Spacer(Modifier.height(16.dp))
         Text(
-            "폴링 간격: 주행/충전 중 30초, 주차 중 2분, 수면 중 10분. " +
-                "Fleet API는 월 $10 크레딧이 제공되며, 이 간격이면 개인 1대 기준 크레딧 안에서 운용되는 것을 목표로 합니다.",
-            fontSize = 13.sp,
+            "폰이 꺼져 있으면 그때 운전한 건 기록이 안 돼요.",
+            fontSize = 15.sp,
             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
         )
 
@@ -577,11 +563,11 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
             onClick = {
                 PollService.stop(context)
                 Prefs.clearTokens()
-                message = "로그아웃했습니다. 앱을 다시 열면 설정 마법사가 나옵니다."
+                message = "로그아웃했어요."
                 onRerunWizard()
             },
-            modifier = Modifier.fillMaxWidth().height(48.dp)
-        ) { Text("테슬라 로그아웃") }
+            modifier = Modifier.fillMaxWidth().height(64.dp)
+        ) { Text("테슬라 로그아웃", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
 
         if (message.isNotEmpty()) {
             Spacer(Modifier.height(12.dp))

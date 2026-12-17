@@ -62,7 +62,7 @@ object AuthCallbackBus {
 fun copyToClipboard(context: Context, label: String, text: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
-    Toast.makeText(context, "복사했습니다", Toast.LENGTH_SHORT).show()
+    Toast.makeText(context, "복사했어요", Toast.LENGTH_SHORT).show()
 }
 
 fun shareText(context: Context, title: String, text: String) {
@@ -100,8 +100,11 @@ fun CopyRow(label: String, value: String, monospace: Boolean = true) {
                     fontSize = 13.sp
                 )
             }
-            IconButton(onClick = { copyToClipboard(context, label, value) }) {
-                Icon(Icons.Default.ContentCopy, contentDescription = "복사")
+            OutlinedButton(
+                onClick = { copyToClipboard(context, label, value) },
+                modifier = Modifier.height(52.dp)
+            ) {
+                Text("복사하기", fontSize = 17.sp, fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -164,21 +167,34 @@ fun InfoCard(content: @Composable () -> Unit) {
 
 @Composable
 fun StepHeader(step: Int, total: Int, title: String, subtitle: String) {
-    Column(modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
         Text(
             text = "$step / $total 단계",
-            style = MaterialTheme.typography.labelMedium,
+            fontSize = 20.sp,
             color = MaterialTheme.colorScheme.primary,
             fontWeight = FontWeight.Bold
         )
-        Spacer(Modifier.height(4.dp))
-        Text(text = title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-        Spacer(Modifier.height(4.dp))
+        Spacer(Modifier.height(8.dp))
         Text(
-            text = subtitle,
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+            text = title,
+            fontSize = 32.sp,
+            lineHeight = 40.sp,
+            fontWeight = FontWeight.Bold,
+            textAlign = androidx.compose.ui.text.style.TextAlign.Center
         )
+        if (subtitle.isNotEmpty()) {
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = subtitle,
+                fontSize = 20.sp,
+                lineHeight = 28.sp,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+            )
+        }
     }
 }
 
@@ -189,10 +205,10 @@ fun DoneBadge(text: String) {
             Icons.Default.CheckCircle,
             contentDescription = null,
             tint = Color(0xFF4CAF50),
-            modifier = Modifier.size(20.dp)
+            modifier = Modifier.size(28.dp)
         )
-        Spacer(Modifier.size(6.dp))
-        Text(text, color = Color(0xFF4CAF50), fontWeight = FontWeight.SemiBold)
+        Spacer(Modifier.size(8.dp))
+        Text(text, color = Color(0xFF4CAF50), fontWeight = FontWeight.Bold, fontSize = 22.sp)
     }
 }
 
@@ -201,8 +217,9 @@ fun PrimaryButton(text: String, enabled: Boolean = true, onClick: () -> Unit) {
     Button(
         onClick = onClick,
         enabled = enabled,
-        modifier = Modifier.fillMaxWidth().height(52.dp)
+        shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.fillMaxWidth().height(80.dp)
     ) {
-        Text(text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+        Text(text, fontSize = 23.sp, fontWeight = FontWeight.Bold)
     }
 }

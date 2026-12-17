@@ -9,11 +9,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -26,9 +26,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mini.drivelog.data.KeyManager
@@ -37,10 +41,15 @@ import com.mini.drivelog.data.TeslaApi
 import com.mini.drivelog.data.TeslaApiException
 import com.mini.drivelog.data.VehicleInfo
 import com.mini.drivelog.service.PollService
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.security.SecureRandom
 
-private const val TOTAL_STEPS = 8
+// 화면 순서 (화면 하나에 큰 버튼 하나)
+// 0 시작 → 1 준비(자동) → 2 GitHub 이름 → 3 저장소 만들기 →
+// 4·5·6 파일 올리기 3번 → 7 주소 켜기+자동 확인 → 8 테슬라 등록 →
+// 9 코드 붙여넣고 연결 → 10 테슬라 로그인 → 11 차 고르기 → 12 끝
+private const val TOTAL_SCREENS = 13
 
 private val REDIRECT_HTML = """
 <!DOCTYPE html>
@@ -60,45 +69,66 @@ private val REDIRECT_HTML = """
 
 private data class WebTask(val title: String, val guide: String, val url: String, val autofill: String? = null)
 
+@Composable
+private fun Explain(text: String) {
+    Text(
+        text = text,
+        fontSize = 21.sp,
+        lineHeight = 30.sp,
+        textAlign = TextAlign.Center,
+        modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp)
+    )
+}
+
+@Composable
+private fun SecondaryButton(text: String, onClick: () -> Unit) {
+    TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth().height(56.dp)) {
+        Text(text, fontSize = 18.sp)
+    }
+}
+
 /**
- * 원터치 설정 마법사.
- * 원칙: 화면마다 지금 누를 큰 버튼 하나, 주소 입력은 GitHub 사용자명과
- * Client ID/Secret 붙여넣기만, 나머지는 앱이 URL을 만들어 열고 자동 검증한다.
- *
- * 1 키 생성 → 2 GitHub 사용자명 → 3 저장소+파일 3개(사전입력 URL) →
- * 4 Pages 켜기+자동 검증 → 5 테슬라 개발자 등록(자동완성)+ID/Secret →
- * 6 파트너 등록(자동) → 7 테슬라 로그인(OAuth) → 8 차량 선택
+ * 처음 설정 안내.
+ * 원칙: 화면마다 큰 버튼 하나, 어려운 말과 기술 값은 보여주지 않는다.
+ * 사용자는 "여기를 누르세요"를 누르고, 로그인하고, 초록 버튼만 누르면 된다.
  */
 @Composable
 fun WizardScreen(onDone: () -> Unit) {
     val context = LocalContext.current
+    val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
-    var step by remember { mutableIntStateOf(Prefs.wizardStep.coerceIn(0, TOTAL_STEPS - 1)) }
+    var screen by remember { mutableIntStateOf(Prefs.wizardStep.coerceIn(0, TOTAL_SCREENS - 1)) }
     var webTask by remember { mutableStateOf<WebTask?>(null) }
+    // 웹 화면을 다녀온 화면 번호. 돌아오면 "다 했어요" 버튼으로 바뀐다.
+    var returnedFrom by remember { mutableIntStateOf(-1) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
-    var info by remember { mutableStateOf("") }
 
     fun go(next: Int) {
-        step = next.coerceIn(0, TOTAL_STEPS - 1)
-        Prefs.wizardStep = step
+        screen = next.coerceIn(0, TOTAL_SCREENS - 1)
+        Prefs.wizardStep = screen
         error = ""
-        info = ""
     }
 
     val username = remember { mutableStateOf(Prefs.domain.removeSuffix(".github.io")) }
-    val domain = "${username.value.trim().lowercase()}.github.io"
+    val user = username.value.trim().lowercase()
+    val domain = "$user.github.io"
+    val repo = domain
 
-    // OAuth 콜백 수신 (7단계)
+    fun fileUrl(filename: String, content: String): String =
+        "https://github.com/$user/$repo/new/main" +
+            "?filename=${Uri.encode(filename)}&value=${Uri.encode(content)}"
+
+    // 테슬라 로그인 결과 받기 (10번 화면)
     val callback by AuthCallbackBus.callbacks.collectAsState()
     LaunchedEffect(callback) {
         val cb = callback ?: return@LaunchedEffect
         AuthCallbackBus.consume()
-        if (step != 6) return@LaunchedEffect
+        if (screen != 10) return@LaunchedEffect
         when {
-            cb.error != null -> error = "테슬라 로그인이 취소/실패했습니다: ${cb.error}"
-            cb.code.isNullOrEmpty() -> error = "인증 코드를 받지 못했습니다. 다시 시도하세요."
-            cb.state != Prefs.oauthState -> error = "state 검증에 실패했습니다. 다시 로그인하세요."
+            cb.error != null -> error = "로그인이 안 됐어요. 다시 눌러서 로그인해 주세요."
+            cb.code.isNullOrEmpty() -> error = "로그인이 안 됐어요. 다시 눌러서 로그인해 주세요."
+            cb.state != Prefs.oauthState -> error = "로그인이 안 됐어요. 다시 눌러서 로그인해 주세요."
             else -> {
                 busy = true
                 try {
@@ -106,10 +136,9 @@ fun WizardScreen(onDone: () -> Unit) {
                         code = cb.code,
                         redirectUri = "https://${Prefs.domain}/auth/callback.html"
                     )
-                    info = "테슬라 계정 연결 완료!"
-                    go(7)
+                    go(11)
                 } catch (e: TeslaApiException) {
-                    error = "토큰 교환 실패\n${e.message}"
+                    error = "연결이 안 됐어요. 다시 눌러서 로그인해 주세요."
                 } finally {
                     busy = false
                 }
@@ -123,382 +152,411 @@ fun WizardScreen(onDone: () -> Unit) {
             guide = task.guide,
             url = task.url,
             autofillJs = task.autofill,
-            onClose = { webTask = null }
+            onClose = {
+                returnedFrom = screen
+                webTask = null
+            }
         )
         return
+    }
+
+    // 웹 화면을 여는 화면 공통: 처음엔 "여기를 누르세요", 다녀오면 "다 했어요"
+    @Composable
+    fun OpenThenDone(
+        openLabel: String = "👉 여기를 누르세요",
+        task: WebTask,
+        next: Int
+    ) {
+        if (returnedFrom == screen) {
+            PrimaryButton("✅ 다 했어요, 다음으로") { go(next) }
+            SecondaryButton("다시 열기") { webTask = task }
+        } else {
+            PrimaryButton(openLabel) { webTask = task }
+        }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(20.dp)
+            .padding(horizontal = 24.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        when (step) {
-            // ------------------------------------------------ 1. 키 생성
+        when (screen) {
+            // ------------------------------------------------ 0. 시작
             0 -> {
-                StepHeader(1, TOTAL_STEPS, "암호 키 만들기",
-                    "테슬라가 내 앱을 식별하는 데 쓰는 키를 폰 안에서 만듭니다. 버튼 한 번이면 끝납니다.")
-                var hasKey by remember { mutableStateOf(Prefs.publicKeyPem.isNotEmpty()) }
-                if (hasKey) {
-                    DoneBadge("키가 준비됐습니다")
-                    Spacer(Modifier.height(12.dp))
-                    CodeBlock("공개키 (다음 단계에서 자동으로 올라갑니다)", Prefs.publicKeyPem)
-                    Spacer(Modifier.height(12.dp))
-                    PrimaryButton("다음") { go(1) }
-                    TextButton(onClick = {
+                StepHeader(1, TOTAL_SCREENS, "안녕하세요 👋", "")
+                Explain("테슬라 운전 기록을\n폰만으로 기록해요.\n컴퓨터는 필요 없어요.")
+                Spacer(Modifier.height(16.dp))
+                PrimaryButton("👉 시작하기") { go(1) }
+            }
+
+            // ------------------------------------------------ 1. 준비 (자동)
+            1 -> {
+                StepHeader(2, TOTAL_SCREENS, "준비하고 있어요", "")
+                var ready by remember { mutableStateOf(Prefs.publicKeyPem.isNotEmpty()) }
+                LaunchedEffect(Unit) {
+                    if (!ready) {
+                        delay(600)
                         val pair = KeyManager.generate()
                         Prefs.publicKeyPem = pair.publicKeyPem
                         Prefs.privateKeyPem = pair.privateKeyPem
                         Prefs.partnerRegistered = false
-                        info = "새 키를 만들었습니다. 공개키 파일을 다시 올려야 합니다."
-                    }) { Text("키 새로 만들기 (기존 키 폐기)") }
-                } else {
-                    PrimaryButton("키 만들기") {
-                        val pair = KeyManager.generate()
-                        Prefs.publicKeyPem = pair.publicKeyPem
-                        Prefs.privateKeyPem = pair.privateKeyPem
-                        hasKey = true
+                        ready = true
                     }
+                }
+                if (ready) {
+                    Explain("준비 끝났어요 ✅")
+                    Spacer(Modifier.height(16.dp))
+                    PrimaryButton("👉 다음") { go(2) }
+                } else {
+                    Spacer(Modifier.height(24.dp))
+                    CircularProgressIndicator(modifier = Modifier.size(56.dp))
+                    Explain("잠시만 기다려 주세요…")
                 }
             }
 
-            // ------------------------------------------------ 2. GitHub 사용자명
-            1 -> {
-                StepHeader(2, TOTAL_STEPS, "GitHub 사용자명 입력",
-                    "공개키를 올릴 무료 주소(GitHub Pages)를 만듭니다. GitHub 계정이 없으면 아래 버튼으로 먼저 가입하세요.")
+            // ------------------------------------------------ 2. GitHub 이름
+            2 -> {
+                StepHeader(3, TOTAL_SCREENS, "GitHub 이름 적기", "")
+                Explain("GitHub에서 쓰는\n내 이름을 적어주세요.")
                 OutlinedTextField(
                     value = username.value,
                     onValueChange = { username.value = it.trim() },
-                    label = { Text("GitHub 사용자명") },
-                    placeholder = { Text("예: mini9012") },
+                    label = { Text("내 GitHub 이름", fontSize = 18.sp) },
+                    placeholder = { Text("예: mini9012", fontSize = 20.sp) },
                     singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
+                    textStyle = TextStyle(fontSize = 22.sp),
+                    modifier = Modifier.fillMaxWidth().height(76.dp)
                 )
-                Spacer(Modifier.height(8.dp))
-                if (username.value.isNotBlank()) {
-                    Text("내 주소: https://$domain", fontWeight = FontWeight.SemiBold)
-                }
                 Spacer(Modifier.height(16.dp))
                 val valid = username.value.matches(Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$"))
-                PrimaryButton("다음", enabled = valid) {
+                PrimaryButton("👉 다음", enabled = valid) {
                     Prefs.domain = domain
-                    go(2)
+                    go(3)
                 }
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = {
-                        webTask = WebTask(
-                            "GitHub 가입",
-                            "이메일/비밀번호로 가입한 뒤, 가입한 사용자명을 앱에 입력하세요.",
-                            "https://github.com/signup"
-                        )
-                    },
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
-                ) { Text("GitHub 계정이 없어요 (가입하기)") }
+                SecondaryButton("GitHub 계정이 없어요") {
+                    webTask = WebTask(
+                        "GitHub 가입하기",
+                        "가입하고 나서, 만든 이름을 앱에 적어주세요.",
+                        "https://github.com/signup"
+                    )
+                }
             }
 
-            // ------------------------------------------------ 3. 저장소 + 파일
-            2 -> {
-                StepHeader(3, TOTAL_STEPS, "GitHub에 파일 올리기",
-                    "버튼을 누르면 이름과 내용이 미리 채워진 화면이 열립니다. 로그인만 하고 초록색 버튼(Commit/Create)만 누르면 됩니다. 4개를 순서대로 하세요.")
-                val user = username.value.trim().lowercase()
-                val repo = "$user.github.io"
-                var doneCount by remember { mutableIntStateOf(0) }
-
-                fun fileUrl(filename: String, content: String): String =
-                    "https://github.com/$user/$repo/new/main" +
-                        "?filename=${Uri.encode(filename)}&value=${Uri.encode(content)}"
-
-                val tasks = listOf(
-                    Triple(
-                        "① 저장소 만들기",
-                        "로그인 후 아래쪽 초록색 'Create repository' 버튼만 누르세요.",
+            // ------------------------------------------------ 3. 저장소 만들기
+            3 -> {
+                StepHeader(4, TOTAL_SCREENS, "GitHub에 올리기", "")
+                Explain("GitHub 페이지가 열려요.\n로그인하고, 아래쪽 초록색 버튼을 누르세요.")
+                Spacer(Modifier.height(16.dp))
+                OpenThenDone(
+                    task = WebTask(
+                        "GitHub에 올리기",
+                        "로그인하고 아래쪽 초록색 버튼을 누르세요. 끝나면 왼쪽 위 닫기를 누르세요.",
                         "https://github.com/new?name=$repo&visibility=public"
                     ),
-                    Triple(
-                        "② .nojekyll 파일",
-                        "오른쪽 위 초록색 'Commit changes' 버튼만 누르세요.",
-                        fileUrl(".nojekyll", "")
-                    ),
-                    Triple(
-                        "③ 공개키 파일",
-                        "내용이 미리 채워져 있습니다. 'Commit changes'만 누르세요.",
-                        fileUrl(".well-known/appspecific/com.tesla.3p.public-key.pem", Prefs.publicKeyPem)
-                    ),
-                    Triple(
-                        "④ 로그인 복귀 페이지",
-                        "내용이 미리 채워져 있습니다. 'Commit changes'만 누르세요.",
-                        fileUrl("auth/callback.html", REDIRECT_HTML)
-                    )
+                    next = 4
                 )
-                tasks.forEachIndexed { index, (label, guide, url) ->
-                    val done = index < doneCount
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (done) {
-                            OutlinedButton(onClick = {}, enabled = false, modifier = Modifier.weight(1f).height(52.dp)) {
-                                Text("$label ✓")
-                            }
+            }
+
+            // ------------------------------------------------ 4~6. 파일 올리기
+            4, 5, 6 -> {
+                val index = screen - 4
+                StepHeader(screen + 1, TOTAL_SCREENS, "파일 올리기 ${index + 1} / 3", "")
+                Explain("페이지가 열리면\n아래쪽 초록색 Commit 버튼만 누르세요.\n내용은 이미 채워져 있어요.")
+                Spacer(Modifier.height(16.dp))
+                val (filename, content) = when (index) {
+                    0 -> ".nojekyll" to ""
+                    1 -> ".well-known/appspecific/com.tesla.3p.public-key.pem" to Prefs.publicKeyPem
+                    else -> "auth/callback.html" to REDIRECT_HTML
+                }
+                OpenThenDone(
+                    task = WebTask(
+                        "파일 올리기 ${index + 1} / 3",
+                        "아래쪽 초록색 Commit 버튼만 누르세요. 끝나면 왼쪽 위 닫기를 누르세요.",
+                        fileUrl(filename, content)
+                    ),
+                    next = screen + 1
+                )
+            }
+
+            // ------------------------------------------------ 7. 주소 켜기 + 자동 확인
+            7 -> {
+                StepHeader(8, TOTAL_SCREENS, "주소 켜기", "")
+                var checking by remember { mutableStateOf(false) }
+                var failed by remember { mutableStateOf(false) }
+                if (checking) {
+                    Explain("확인하고 있어요…\n잠시만 기다려 주세요.")
+                    Spacer(Modifier.height(24.dp))
+                    CircularProgressIndicator(modifier = Modifier.size(56.dp))
+                } else if (failed) {
+                    Explain("아직 안 됐어요 😢\n1분쯤 기다렸다가\n아래 버튼을 다시 눌러주세요.")
+                    Spacer(Modifier.height(16.dp))
+                    PrimaryButton("👉 다시 확인하기") {
+                        checking = true
+                        failed = false
+                    }
+                    SecondaryButton("주소 켜는 페이지 다시 열기") {
+                        webTask = WebTask(
+                            "주소 켜기",
+                            "Branch에서 main을 고르고 Save를 누르세요. 끝나면 왼쪽 위 닫기를 누르세요.",
+                            "https://github.com/$user/$repo/settings/pages"
+                        )
+                    }
+                } else if (returnedFrom == screen) {
+                    Explain("다 하셨으면\n아래 버튼을 눌러주세요.\n앱이 자동으로 확인해요.")
+                    Spacer(Modifier.height(16.dp))
+                    PrimaryButton("👉 확인하기") { checking = true }
+                    SecondaryButton("다시 열기") {
+                        webTask = WebTask(
+                            "주소 켜기",
+                            "Branch에서 main을 고르고 Save를 누르세요. 끝나면 왼쪽 위 닫기를 누르세요.",
+                            "https://github.com/$user/$repo/settings/pages"
+                        )
+                    }
+                } else {
+                    Explain("페이지가 열리면\nBranch에서 main을 고르고\nSave를 누르세요.")
+                    Spacer(Modifier.height(16.dp))
+                    PrimaryButton("👉 여기를 누르세요") {
+                        webTask = WebTask(
+                            "주소 켜기",
+                            "Branch에서 main을 고르고 Save를 누르세요. 끝나면 왼쪽 위 닫기를 누르세요.",
+                            "https://github.com/$user/$repo/settings/pages"
+                        )
+                    }
+                }
+                LaunchedEffect(checking) {
+                    if (!checking) return@LaunchedEffect
+                    try {
+                        val fetched = TeslaApi.fetchText(
+                            "https://${Prefs.domain}/.well-known/appspecific/com.tesla.3p.public-key.pem"
+                        )
+                        val callbackPage = TeslaApi.fetchText(
+                            "https://${Prefs.domain}/auth/callback.html"
+                        )
+                        if (KeyManager.normalizePem(fetched) == KeyManager.normalizePem(Prefs.publicKeyPem) &&
+                            callbackPage.contains("drivelog://auth-callback")
+                        ) {
+                            go(8)
                         } else {
-                            PrimaryButton(label) {
-                                webTask = WebTask(label, guide, url)
-                            }
+                            failed = true
                         }
+                    } catch (e: TeslaApiException) {
+                        failed = true
+                    } finally {
+                        checking = false
                     }
-                    if (!done && index == doneCount) {
-                        TextButton(onClick = { doneCount++ }) {
-                            Text("했어요, 다음 파일로 →")
-                        }
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                PrimaryButton("4개 다 했어요, 다음", enabled = doneCount >= 4) { go(3) }
-                Text(
-                    "이미 만들어 둔 경우: 각 버튼을 눌러 파일이 있는지 확인하고 '했어요'로 넘어가면 됩니다. " +
-                        "파일이 이미 있으면 GitHub가 편집 화면을 보여주는데, 내용이 같으면 그냥 닫으세요.",
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                    modifier = Modifier.padding(top = 10.dp)
-                )
-            }
-
-            // ------------------------------------------------ 4. Pages + 검증
-            3 -> {
-                StepHeader(4, TOTAL_STEPS, "웹 주소 켜기 + 자동 확인",
-                    "GitHub Pages를 켜면 내 주소가 살아납니다. 켠 뒤 앱이 자동으로 확인합니다.")
-                val user = username.value.trim().lowercase()
-                var verified by remember { mutableStateOf(false) }
-                PrimaryButton("① Pages 설정 열기") {
-                    webTask = WebTask(
-                        "Pages 켜기",
-                        "'Branch' 항목에서 main을 선택하고 Save를 누르세요. (Source는 'Deploy from a branch')",
-                        "https://github.com/$user/$user.github.io/settings/pages"
-                    )
-                }
-                Spacer(Modifier.height(10.dp))
-                PrimaryButton("② 자동으로 확인하기", enabled = !busy) {
-                    busy = true
-                    error = ""
-                    info = ""
-                    scope.launch {
-                        try {
-                            val keyUrl = "https://${Prefs.domain}/.well-known/appspecific/com.tesla.3p.public-key.pem"
-                            val fetched = TeslaApi.fetchText(keyUrl)
-                            if (KeyManager.normalizePem(fetched) != KeyManager.normalizePem(Prefs.publicKeyPem)) {
-                                error = "공개키 내용이 앱의 키와 다릅니다. 3단계 ③ 파일을 다시 확인하세요."
-                            } else {
-                                val callback = TeslaApi.fetchText("https://${Prefs.domain}/auth/callback.html")
-                                if (!callback.contains("drivelog://auth-callback")) {
-                                    error = "로그인 복귀 페이지 내용이 다릅니다. 3단계 ④ 파일을 다시 확인하세요."
-                                } else {
-                                    verified = true
-                                    info = "공개키와 복귀 페이지 모두 정상입니다!"
-                                }
-                            }
-                        } catch (e: TeslaApiException) {
-                            error = "아직 주소가 안 열립니다. Pages를 켠 직후면 1~2분 걸릴 수 있어요. " +
-                                "잠시 후 다시 눌러보세요.\n(${e.message})"
-                        } finally {
-                            busy = false
-                        }
-                    }
-                }
-                if (busy) {
-                    Spacer(Modifier.height(10.dp))
-                    CircularProgressIndicator()
-                }
-                if (verified) {
-                    Spacer(Modifier.height(12.dp))
-                    DoneBadge("검증 통과")
-                    Spacer(Modifier.height(12.dp))
-                    PrimaryButton("다음") { go(4) }
                 }
             }
 
-            // ------------------------------------------------ 5. 테슬라 개발자 등록
-            4 -> {
-                StepHeader(5, TOTAL_STEPS, "테슬라 개발자 앱 등록",
-                    "버튼을 누르면 등록 화면이 열리고 양식이 자동으로 채워집니다. 테슬라 계정 로그인(MFA 포함)만 직접 하고, 제출 후 발급되는 Client ID와 Secret을 아래에 붙여넣으세요.")
-                var clientId by remember { mutableStateOf(Prefs.clientId) }
-                var clientSecret by remember { mutableStateOf(Prefs.clientSecret) }
-                PrimaryButton("테슬라 개발자 등록 열기") {
-                    webTask = WebTask(
-                        "테슬라 개발자 앱 등록",
-                        "로그인 → 앱 등록 양식이 자동으로 채워집니다. 확인 후 제출하고 Client ID/Secret을 복사하세요.",
+            // ------------------------------------------------ 8. 테슬라 등록
+            8 -> {
+                StepHeader(9, TOTAL_SCREENS, "테슬라에 등록하기", "")
+                Explain("테슬라 페이지가 열려요.\n로그인만 하면 서식은 자동으로 채워져요.\n제출 버튼만 누르세요.")
+                Spacer(Modifier.height(16.dp))
+                OpenThenDone(
+                    task = WebTask(
+                        "테슬라에 등록하기",
+                        "로그인하고 제출 버튼만 누르세요. 끝나면 왼쪽 위 닫기를 누르세요.",
                         "https://developer.tesla.com/",
                         autofill = teslaDevAutofillJs(Prefs.domain)
+                    ),
+                    next = 9
+                )
+                var showFallback by remember { mutableStateOf(false) }
+                SecondaryButton(if (showFallback) "접기" else "안 채워졌으면 여기를 누르세요") {
+                    showFallback = !showFallback
+                }
+                if (showFallback) {
+                    Text(
+                        "아래 것들을 하나씩 복사해서\n테슬라 페이지 칸에 붙여넣으세요.",
+                        fontSize = 18.sp,
+                        lineHeight = 26.sp,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.padding(vertical = 8.dp)
                     )
+                    CopyRow("앱 이름 칸", "DriveLog 단독", monospace = false)
+                    CopyRow("설명 칸", "개인 차량 주행/충전 기록을 본인 기기에만 저장하는 개인용 로거", monospace = false)
+                    CopyRow("주소 칸 (Allowed Origins)", "https://${Prefs.domain}")
+                    CopyRow("돌아올 주소 칸 (Redirect URIs)", "https://${Prefs.domain}/auth/callback.html")
+                    CopyRow("체크할 항목", "openid, offline_access, vehicle_device_data, vehicle_location")
                 }
-                Spacer(Modifier.height(14.dp))
-                OutlinedTextField(
-                    value = clientId,
-                    onValueChange = { clientId = it },
-                    label = { Text("Client ID 붙여넣기") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(
-                    value = clientSecret,
-                    onValueChange = { clientSecret = it },
-                    label = { Text("Client Secret 붙여넣기") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Spacer(Modifier.height(14.dp))
-                PrimaryButton(
-                    "저장하고 다음",
-                    enabled = clientId.isNotBlank() && clientSecret.isNotBlank()
-                ) {
-                    Prefs.clientId = clientId
-                    Prefs.clientSecret = clientSecret
-                    go(5)
-                }
-                Spacer(Modifier.height(16.dp))
-                Text(
-                    "자동완성이 안 채워졌으면 아래 값을 복사해 직접 붙여넣으세요.",
-                    fontWeight = FontWeight.SemiBold, fontSize = 14.sp
-                )
-                CopyRow("앱 이름 (Name)", "DriveLog 단독", monospace = false)
-                CopyRow("설명 (Description)", "개인 차량 주행/충전 기록을 본인 기기에만 저장하는 개인용 로거", monospace = false)
-                CopyRow("Allowed Origins", "https://${Prefs.domain}")
-                CopyRow("Redirect URIs", "https://${Prefs.domain}/auth/callback.html")
-                CopyRow("스코프 (체크할 항목)", "openid, offline_access, vehicle_device_data, vehicle_location")
             }
 
-            // ------------------------------------------------ 6. 파트너 등록 (자동)
-            5 -> {
-                StepHeader(6, TOTAL_STEPS, "테슬라에 내 주소 등록",
-                    "버튼 하나로 앱이 자동으로 등록합니다. 테슬라가 내 주소에서 공개키를 가져가 확인합니다.")
-                if (Prefs.partnerRegistered) {
-                    DoneBadge("등록 완료")
-                    Spacer(Modifier.height(12.dp))
-                    PrimaryButton("다음") { go(6) }
+            // ------------------------------------------------ 9. 코드 붙여넣고 연결
+            9 -> {
+                StepHeader(10, TOTAL_SCREENS, "코드 붙여넣기", "")
+                var clientId by remember { mutableStateOf(Prefs.clientId) }
+                var clientSecret by remember { mutableStateOf(Prefs.clientSecret) }
+                Explain("테슬라 페이지에 나온\n두 개의 코드를 붙여넣으세요.")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = clientId,
+                        onValueChange = { clientId = it },
+                        label = { Text("첫 번째 코드 (Client ID)", fontSize = 16.sp) },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 18.sp),
+                        modifier = Modifier.weight(1f).height(72.dp)
+                    )
+                    TextButton(onClick = {
+                        clipboard.getText()?.text?.let { clientId = it.trim() }
+                    }) { Text("붙여넣기", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+                }
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(
+                        value = clientSecret,
+                        onValueChange = { clientSecret = it },
+                        label = { Text("두 번째 코드 (Client Secret)", fontSize = 16.sp) },
+                        singleLine = true,
+                        textStyle = TextStyle(fontSize = 18.sp),
+                        modifier = Modifier.weight(1f).height(72.dp)
+                    )
+                    TextButton(onClick = {
+                        clipboard.getText()?.text?.let { clientSecret = it.trim() }
+                    }) { Text("붙여넣기", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+                }
+                Spacer(Modifier.height(20.dp))
+                if (busy) {
+                    CircularProgressIndicator(modifier = Modifier.size(56.dp))
+                    Explain("연결하고 있어요…")
                 } else {
-                    PrimaryButton(if (busy) "등록 중…" else "자동 등록하기", enabled = !busy) {
-                        busy = true
-                        error = ""
-                        scope.launch {
-                            try {
-                                val token = TeslaApi.partnerToken(Prefs.clientId, Prefs.clientSecret)
-                                TeslaApi.registerPartner(token, Prefs.domain)
-                                Prefs.partnerRegistered = true
-                                info = "등록 완료! 다음 단계로 넘어가세요."
-                            } catch (e: TeslaApiException) {
-                                error = "등록 실패\n${e.message}\n\n" +
-                                    "공개키 주소가 열리는지, Client ID/Secret이 맞는지 확인하세요."
-                            } finally {
-                                busy = false
+                    PrimaryButton(
+                        "👉 연결하기",
+                        enabled = clientId.isNotBlank() && clientSecret.isNotBlank()
+                    ) {
+                        Prefs.clientId = clientId.trim()
+                        Prefs.clientSecret = clientSecret.trim()
+                        if (Prefs.partnerRegistered) {
+                            go(10)
+                        } else {
+                            busy = true
+                            error = ""
+                            scope.launch {
+                                try {
+                                    val token = TeslaApi.partnerToken(Prefs.clientId, Prefs.clientSecret)
+                                    TeslaApi.registerPartner(token, Prefs.domain)
+                                    Prefs.partnerRegistered = true
+                                    go(10)
+                                } catch (e: TeslaApiException) {
+                                    error = "연결이 안 됐어요 😢\n코드를 제대로 붙여넣었는지 확인하고\n다시 눌러주세요."
+                                } finally {
+                                    busy = false
+                                }
                             }
                         }
                     }
-                    if (busy) {
-                        Spacer(Modifier.height(10.dp))
-                        CircularProgressIndicator()
-                    }
                 }
             }
 
-            // ------------------------------------------------ 7. 테슬라 로그인
-            6 -> {
-                StepHeader(7, TOTAL_STEPS, "테슬라 계정 연결",
-                    "버튼을 누르면 테슬라 로그인 화면이 열립니다. 로그인하고 권한 허용을 누르면 자동으로 앱으로 돌아옵니다.")
-                PrimaryButton(if (busy) "연결 중…" else "테슬라 로그인", enabled = !busy) {
-                    val state = ByteArray(16).also { SecureRandom().nextBytes(it) }
-                        .joinToString("") { "%02x".format(it) }
-                    Prefs.oauthState = state
-                    val url = Uri.parse("https://auth.tesla.com/oauth2/v3/authorize").buildUpon()
-                        .appendQueryParameter("client_id", Prefs.clientId)
-                        .appendQueryParameter("locale", "ko-KR")
-                        .appendQueryParameter("prompt", "login")
-                        .appendQueryParameter("redirect_uri", "https://${Prefs.domain}/auth/callback.html")
-                        .appendQueryParameter("response_type", "code")
-                        .appendQueryParameter("scope", TeslaApi.SCOPES)
-                        .appendQueryParameter("state", state)
-                        .build()
-                        .toString()
-                    webTask = WebTask(
-                        "테슬라 로그인",
-                        "테슬라 계정으로 로그인하고 '허용'을 누르세요. 자동으로 앱으로 돌아옵니다.",
-                        url
-                    )
-                }
+            // ------------------------------------------------ 10. 테슬라 로그인
+            10 -> {
+                StepHeader(11, TOTAL_SCREENS, "테슬라 로그인하기", "")
+                Explain("테슬라 로그인 페이지가 열려요.\n로그인만 하세요.")
+                Spacer(Modifier.height(16.dp))
                 if (busy) {
-                    Spacer(Modifier.height(10.dp))
-                    CircularProgressIndicator()
-                }
-                if (Prefs.refreshToken.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    DoneBadge("이미 연결된 계정이 있습니다")
-                    Spacer(Modifier.height(8.dp))
-                    OutlinedButton(onClick = { go(7) }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
-                        Text("다시 로그인하지 않고 다음")
+                    CircularProgressIndicator(modifier = Modifier.size(56.dp))
+                    Explain("연결하고 있어요…")
+                } else {
+                    PrimaryButton("👉 로그인 열기") {
+                        val state = ByteArray(16).also { SecureRandom().nextBytes(it) }
+                            .joinToString("") { "%02x".format(it) }
+                        Prefs.oauthState = state
+                        val url = Uri.parse("https://auth.tesla.com/oauth2/v3/authorize").buildUpon()
+                            .appendQueryParameter("client_id", Prefs.clientId)
+                            .appendQueryParameter("locale", "ko-KR")
+                            .appendQueryParameter("prompt", "login")
+                            .appendQueryParameter("redirect_uri", "https://${Prefs.domain}/auth/callback.html")
+                            .appendQueryParameter("response_type", "code")
+                            .appendQueryParameter("scope", TeslaApi.SCOPES)
+                            .appendQueryParameter("state", state)
+                            .build()
+                            .toString()
+                        webTask = WebTask(
+                            "테슬라 로그인하기",
+                            "로그인하고 허용 버튼을 누르세요.",
+                            url
+                        )
+                    }
+                    if (Prefs.refreshToken.isNotEmpty()) {
+                        SecondaryButton("이미 로그인했어요, 다음으로") { go(11) }
                     }
                 }
             }
 
-            // ------------------------------------------------ 8. 차량 선택
-            else -> {
-                StepHeader(8, TOTAL_STEPS, "차량 선택",
-                    "기록할 차량을 고르면 설정이 끝납니다.")
+            // ------------------------------------------------ 11. 차 고르기
+            11 -> {
+                StepHeader(12, TOTAL_SCREENS, "내 차 고르기", "")
                 var vehicles by remember { mutableStateOf<List<VehicleInfo>>(emptyList()) }
+                var loading by remember { mutableStateOf(true) }
                 LaunchedEffect(Unit) {
-                    busy = true
                     try {
                         vehicles = TeslaApi.listVehicles()
-                        if (vehicles.isEmpty()) error = "계정에 차량이 없습니다."
+                        if (vehicles.isEmpty()) error = "차가 안 보여요 😢\n테슬라 계정에 차가 있는지 확인해 주세요."
                     } catch (e: TeslaApiException) {
-                        error = "차량 목록 조회 실패\n${e.message}"
+                        error = "차를 못 찾았어요 😢\n잠시 후 다시 들어와 주세요."
                     } finally {
-                        busy = false
+                        loading = false
                     }
                 }
-                if (busy) CircularProgressIndicator()
-                vehicles.forEach { vehicle ->
-                    Spacer(Modifier.height(8.dp))
-                    PrimaryButton("${vehicle.displayName}  (${vehicle.vin.takeLast(6)})") {
-                        Prefs.vin = vehicle.vin
-                        Prefs.vehicleName = vehicle.displayName
-                        Prefs.setupDone = true
-                        Prefs.wizardStep = 0
-                        PollService.start(context)
-                        onDone()
+                if (loading) {
+                    Explain("차를 찾고 있어요…")
+                    Spacer(Modifier.height(24.dp))
+                    CircularProgressIndicator(modifier = Modifier.size(56.dp))
+                } else {
+                    Explain("기록할 차를 눌러주세요.")
+                    vehicles.forEach { vehicle ->
+                        Spacer(Modifier.height(12.dp))
+                        PrimaryButton("🚗 ${vehicle.displayName}") {
+                            Prefs.vin = vehicle.vin
+                            Prefs.vehicleName = vehicle.displayName
+                            Prefs.setupDone = true
+                            PollService.start(context)
+                            go(12)
+                        }
                     }
+                }
+            }
+
+            // ------------------------------------------------ 12. 끝
+            else -> {
+                StepHeader(13, TOTAL_SCREENS, "끝났어요 🎉", "")
+                Explain("이제 운전하면\n자동으로 기록돼요.")
+                Spacer(Modifier.height(16.dp))
+                PrimaryButton("👉 기록 보러 가기") {
+                    Prefs.wizardStep = 0
+                    onDone()
                 }
             }
         }
 
-        if (info.isNotEmpty()) {
-            Spacer(Modifier.height(14.dp))
-            Text(info, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
-        }
         if (error.isNotEmpty()) {
-            Spacer(Modifier.height(14.dp))
-            Text(error, color = MaterialTheme.colorScheme.error)
+            Spacer(Modifier.height(20.dp))
+            Text(
+                error,
+                color = MaterialTheme.colorScheme.error,
+                fontSize = 20.sp,
+                lineHeight = 28.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
 
-        Spacer(Modifier.height(24.dp))
+        Spacer(Modifier.height(32.dp))
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            if (step > 0) {
-                TextButton(onClick = { go(step - 1) }) { Text("← 이전 단계") }
+            if (screen > 0) {
+                TextButton(onClick = { go(screen - 1) }) {
+                    Text("← 뒤로", fontSize = 18.sp)
+                }
             } else {
                 Spacer(Modifier.height(1.dp))
             }
-            if (Prefs.setupDone) {
-                TextButton(onClick = onDone) { Text("설정 닫기") }
+            if (Prefs.setupDone && screen != 12) {
+                TextButton(onClick = onDone) { Text("닫기", fontSize = 18.sp) }
             }
         }
-        Spacer(Modifier.height(12.dp))
-        Text(
-            "비밀번호는 앱이 받거나 저장하지 않습니다. 로그인 화면은 GitHub/테슬라 공식 페이지입니다.",
-            fontSize = 12.sp,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.55f)
-        )
     }
 }

@@ -22,6 +22,8 @@ import androidx.compose.material.icons.filled.OpenInBrowser
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.layout.height
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -67,18 +69,20 @@ fun WebGuideScreen(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f))
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = onClose) {
-                Icon(Icons.Default.Close, contentDescription = "닫기")
+            TextButton(onClick = onClose, modifier = Modifier.height(56.dp)) {
+                Icon(Icons.Default.Close, contentDescription = null)
+                Text(" 닫기", fontWeight = FontWeight.Bold, fontSize = 19.sp)
             }
             Column(modifier = Modifier.weight(1f)) {
-                Text(title, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text(title, fontWeight = FontWeight.Bold, fontSize = 20.sp)
                 Text(
                     guide,
-                    fontSize = 13.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.85f)
+                    fontSize = 19.sp,
+                    lineHeight = 26.sp,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
                 )
             }
             IconButton(onClick = { openUrl(context, currentUrl) }) {
