@@ -604,7 +604,7 @@ fun WebGuideScreen(
                             }
                         }
                     }
-                    webView.evaluateJavascript(TESLA_SUBMIT_JS) { result ->
+                    if (false) webView.evaluateJavascript(TESLA_SUBMIT_JS) { result ->
                         val status = result?.trim()?.trim('"').orEmpty()
                         guideText = when (status) {
                             "login" -> "테슬라 계정으로 로그인해 주세요"
@@ -632,11 +632,8 @@ fun WebGuideScreen(
                             "captcha" -> "'로봇이 아닙니다' 칸을\n눌러주세요" to true
                             "consent-check" -> "노란 네모 칸 ${n}개를 눌러 체크하고\n아래 '허용(Allow)'을 누르세요" to true
                             "consent-allow" -> "노랗게 표시된\n'허용(Allow)' 버튼을 누르세요" to true
-                            "form-empty" -> (if (teslaAutoSubmit)
-                                "노란 칸 ${n}개만 직접 적어주세요\n다 적으면 앱이 '다음'을 눌러요"
-                            else "노란 칸 ${n}개를 적어주세요") to true
-                            "form-full" -> (if (teslaAutoSubmit)
-                                "잘 채워졌어요. 앱이 넘기는 중이에요…" else "") to false
+                            "form-empty" -> "노란 칸 ${n}개만 직접 적어주세요\n다 적으면 맨 아래 '다음'을 누르세요" to true
+                            "form-full" -> "다 채워졌어요.\n맨 아래 노란 테두리 '다음'(또는 '제출')을 누르세요" to true
                             "billing" -> "카드 정보는 직접 넣어주세요\n매달 10달러까지는 무료예요" to true
                             "loading" -> "잠시만 기다려 주세요…" to false
                             else -> "" to false
@@ -660,41 +657,39 @@ fun WebGuideScreen(
                 val dashJs = teslaDashJs(teslaAppName, com.mini.drivelog.data.Prefs.domain)
                 while (!autoDoneFired) {
                     delay(1200)
-                    if (!currentUrl.contains("developer.tesla.com/dashboard")) continue
+                    if (!currentUrl.contains("developer.tesla.com")) continue
                     webView.evaluateJavascript(dashJs) { result ->
                         val obj = parseTouchTarget(result)
                         val kind = obj?.optString("kind").orEmpty()
                         if (kind != "none") noneCount = 0
-                        val now = android.os.SystemClock.uptimeMillis()
-                        if (kind != dashKind) { dashKind = kind; dashSince = now }
-                        // 누를 곳이 있으면 진짜 손가락처럼 누른다 (3초에 한 번)
-                        if (obj != null && obj.has("width")) dispatchTouch("dash-$kind", obj)
-                        // 같은 화면에서 8초 넘게 그대로면 그때만 사람에게 부탁한다
-                        val stuck = now - dashSince > 8_000
-                        val auto = "앱이 자동으로 누르고 있어요\n화면을 누르지 말고 기다려 주세요" to false
+                        // 앱은 누르지 않는다. 어디를 누를지 노란 테두리 + 큰 글씨로만 알려준다.
                         val (text, handsOn) = when (kind) {
-                            "dash-list" -> if (stuck) "'$teslaAppName' 상자 안의\n노란 테두리 '세부내역 확인(View Details)'을 눌러주세요" to true else auto
-                            "dash-tab" -> if (stuck) "화면 위쪽의 노란 테두리\n'Credentials & APIs'를 눌러주세요" to true else auto
-                            "dash-fix" -> if (stuck) "앱 설정에 주소가 빠져 있어요.\n'Client Details' 오른쪽 노란 테두리 'Edit'을 눌러주세요" to true else auto
-                            "dash-edit" -> if (stuck) "빈 노란 칸에 주소를 적어야 해요.\n'테슬라에 등록하기' 화면의 복사 버튼을 써주세요" to true else auto
-                            "dash-add" -> auto
-                            "dash-save" -> if (stuck) "주소가 들어갔어요.\n노란 테두리 'Save(저장)'을 눌러주세요" to true else auto
-                            "dash-eye" -> if (stuck) "점(•••) 오른쪽의\n노란 테두리 눈 모양을 눌러주세요" to true else auto
-                            "dash-ready" -> "다 됐어요! 앱이 코드를 읽고\n다음으로 넘어가요…" to false
+                            "dash-list" -> "① '$teslaAppName' 상자 안의\n노란 테두리 '세부내역 확인'을 누르세요" to true
+                            "dash-tab" -> "② 화면 위쪽의 노란 테두리\n'자격 증명 및 API'를 누르세요" to true
+                            "dash-fix" -> "③ '고객 세부 정보' 오른쪽의\n노란 테두리 '수정하기'를 누르세요" to true
+                            "dash-grant" -> "④ 노란 테두리 'authorization-code'\n네모 칸을 눌러 체크하세요" to true
+                            "dash-edit" -> "주소 칸이 안 보여요.\n화면을 위아래로 움직여 '허용되는 출처' 칸을 찾아주세요" to true
+                            "dash-save" -> "⑤ 주소는 앱이 넣어뒀어요.\n노란 테두리 '저장'을 누르세요\n(칸 옆에 '추가'가 있으면 그것부터)" to true
+                            "dash-eye" -> "⑥ 점(•••) 오른쪽의\n노란 테두리 눈 모양을 누르세요" to true
+                            "dash-ready" -> "끝났어요! 아무것도 누르지 마세요.\n앱이 코드를 읽고 넘어가요…" to false
                             "none" -> {
                                 if (++noneCount >= 3 && teslaAutoSubmit && !requestOpened) {
                                     requestOpened = true
                                     webView.loadUrl("https://developer.tesla.com/request")
                                 }
-                                (if (teslaAutoSubmit) "새 앱을 만들러 가요…\n기다려 주세요"
+                                (if (teslaAutoSubmit) "새 앱을 만드는 화면을 열고 있어요…"
                                 else "아직 앱이 없어요. 앱으로 돌아가\n'테슬라에 등록하기'부터 해주세요") to !teslaAutoSubmit
                             }
-                            else -> if (stuck && kind == "wait") "잠시만요… 화면을 읽고 있어요" to false else null to false
+                            "error" -> {
+                                guideText = "화면 읽기 오류: " + obj?.optString("msg").orEmpty()
+                                null to false
+                            }
+                            else -> null to false
                         }
                         if (text != null) {
                             bigText = text
                             bigHandsOn = handsOn
-                            guideText = if (handsOn) "노란 안내대로 눌러주세요" else "테슬라 설정을 자동으로 하는 중"
+                            guideText = "노란 글씨대로 하나씩 눌러주세요"
                         }
                     }
                 }
@@ -1462,6 +1457,15 @@ private const val TESLA_GUIDE_JS = """
       }
       return 'form-empty:' + n;
     }
+    var nexts = q('button, input[type=submit]').filter(function(b) {
+      return /^(다음|next|제출|submit|만들기|create|등록|register|계속|continue)/i.test((b.innerText || b.value || '').trim());
+    });
+    if (nexts.length) {
+      var nb = nexts[nexts.length - 1];
+      nb.style.outline = '5px solid #FFD43B';
+      nb.style.outlineOffset = '3px';
+      nb.scrollIntoView({block: 'center'});
+    }
     return 'form-full';
   }
   return 'other';
@@ -1485,7 +1489,7 @@ fun teslaAppName(domain: String): String {
  * 반환: none / dash-list / dash-tab / dash-fix / dash-edit / dash-eye / dash-ready / wait
  */
 fun teslaDashJs(appName: String, domain: String): String = """
-(function() {
+(function() { try {
   var name = ${JSONObject.quote(appName.lowercase())};
   var domain = ${JSONObject.quote(domain.lowercase())};
   var origin = 'https://' + domain;
@@ -1511,8 +1515,9 @@ fun teslaDashJs(appName: String, domain: String): String = """
   // 앱(코틀린)이 진짜 손가락처럼 누르도록 위치를 알려준다
   function target(kind, e) {
     e = clickable(e);
+    // 같은 곳을 계속 가리킬 때는 화면을 다시 움직이지 않는다 (사용자가 스크롤할 수 있게)
+    if (window.__dlTouchTarget !== e) e.scrollIntoView({block: 'center'});
     window.__dlTouchTarget = e;
-    e.scrollIntoView({block: 'center'});
     e.style.outline = '5px solid #FFD43B';
     e.style.outlineOffset = '3px';
     e.style.borderRadius = '8px';
@@ -1575,16 +1580,10 @@ fun teslaDashJs(appName: String, domain: String): String = """
       if (el.value && /리디렉션|리다이렉트|redirect/.test(t)) gotRedirect = true;
       if (el.value && /출처|origin/.test(t)) gotOrigin = true;
     });
-    Array.prototype.filter.call(document.querySelectorAll('input[type=checkbox]'), vis).forEach(function(b) {
-      var t = fieldText(b).replace(/[\s_-]/g, '');
-      if (/authorizationcode|인증코드/.test(t) && !b.checked) b.click();
-    });
-    // 주소 칸 옆 '추가' 버튼이 있으면 그걸 먼저 누른다
-    var adds = byText(/^(\+|\+ ?add|add|추가|\+ ?추가|add url|url 추가)$/);
-    if (adds.length && (gotOrigin || gotRedirect) && !window.__dlAdded) {
-      window.__dlAdded = 1;
-      return target('dash-add', adds[0]);
-    }
+    // 'authorization-code' 체크는 사람이 누른다 (앱은 노란 테두리만)
+    var grants = Array.prototype.filter.call(document.querySelectorAll('input[type=checkbox]'), vis)
+      .filter(function(b) { return /authorizationcode|인증코드/.test(fieldText(b).replace(/[\s_-]/g, '')) && !b.checked; });
+    if (grants.length) return target('dash-grant', grants[0].closest('label') || grants[0]);
     if (gotOrigin && gotRedirect) return target('dash-save', saves[0]);
     return target('dash-edit', saves[0]);
   }
@@ -1633,5 +1632,6 @@ fun teslaDashJs(appName: String, domain: String): String = """
     }
   }
   return plain('wait');
+} catch (err) { return JSON.stringify({kind: 'error', msg: String(err && err.message || err).slice(0, 80)}); }
 })();
 """
