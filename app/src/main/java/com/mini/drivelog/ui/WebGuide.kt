@@ -1618,17 +1618,23 @@ fun teslaDashJs(appName: String, domain: String): String = """
     // innerText에는 칸 안의 글자가 안 들어간다 → 화면에 글자로 보이면 '+'로 추가된 것
     var originAdded = text.indexOf(origin) >= 0 && text.replace(redirect, '').indexOf(origin) >= 0;
     var redirectAdded = text.indexOf(redirect) >= 0;
+    // 실제 화면: 예시 글자(example.sample.com)가 든 칸이 위에서부터 출처 → 리디렉션 → 반환 순서
+    var urlInputs = allInputs.filter(function(i) { return /example\.sample\.com/.test(i.placeholder || ''); });
     var steps = [
-      {added: originAdded, inp: inputFor(/출처|origin/), want: origin, key: 'origin'},
-      {added: redirectAdded, inp: inputFor(/리디렉션|리다이렉트|redirect/), want: redirect, key: 'redirect'}
+      {added: originAdded, inp: inputFor(/출처|origin/) || urlInputs[0], want: origin, key: 'origin'},
+      {added: redirectAdded, inp: inputFor(/리디렉션|리다이렉트|redirect/) || urlInputs[1], want: redirect, key: 'redirect'}
     ];
     for (var k = 0; k < steps.length; k++) {
       var st = steps[k];
-      if (st.added || !st.inp) continue;
-      if ((st.inp.value || '').trim() === st.want) {
+      if (!st.inp) return plain('edit-wait');   // 칸을 못 찾으면 절대 다음으로 건너뛰지 않는다
+      var v = (st.inp.value || '').trim();
+      if (v === st.want) window['__dlHad_' + st.key] = 1;
+      // '+'를 누르면 칸이 비워지며 추가되는 경우도 추가된 것으로 본다
+      if (st.added || (!v && window['__dlHad_' + st.key])) continue;
+      if (v === st.want) {
         var plus = plusNear(st.inp);
         if (plus) return target('edit-' + st.key + '-plus', plus);
-        continue;
+        return target('edit-' + st.key + '-plus', st.inp);
       }
       return target('edit-' + st.key + '-paste', st.inp);
     }
