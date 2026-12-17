@@ -1729,9 +1729,16 @@ fun WizardScreen(onDone: () -> Unit) {
 
             // ------------------------------------------------ 10. 테슬라 로그인
             10 -> {
-                StepHeader(11, TOTAL_SCREENS, "테슬라 로그인하기", "")
-                Explain("로그인하고 허용만 눌러주세요.\n이것만 직접 눌러주세요.")
-                Spacer(Modifier.height(16.dp))
+                StepHeader(11, TOTAL_SCREENS, "마지막: 내 차 허락하기", "")
+                if (Prefs.refreshToken.isEmpty() && error.isEmpty() && !busy) {
+                    Explain("✅ 코드는 앱이 읽어서 저장했어요.\n복사할 필요 없어요.")
+                }
+                HandsOnBadge()
+                StepCard(1, "아래 파란 버튼을 누르면\n테슬라 로그인 화면이 열려요.")
+                StepCard(2, "이메일 → '다음' → 비밀번호 → '로그인'\n→ 인증 숫자 6자리를 넣으세요.")
+                StepCard(3, "'허용(Allow)' 화면이 나오면\n네모 칸을 모두 체크하고 '허용'을 누르세요.")
+                StepCard(4, "끝! 앱으로 저절로 돌아와요.")
+                Spacer(Modifier.height(8.dp))
 
                 fun openTeslaLogin() {
                     markAutoOpenAttempted(screen)
@@ -1750,13 +1757,14 @@ fun WizardScreen(onDone: () -> Unit) {
                         .toString()
                     webTask = WebTask(
                         "테슬라 로그인하기",
-                        "로그인하고 허용만 눌러주세요",
+                        "마지막 단계 · 로그인하고 '허용'",
                         url,
                         teslaGuide = true
                     )
                 }
 
-                val shouldAutoOpen = !busy &&
+                val shouldAutoOpen = false &&
+                    !busy &&
                     Prefs.refreshToken.isEmpty() &&
                     returnedFrom != screen &&
                     autoOpenAttemptedSteps[screen] != true
@@ -1776,7 +1784,7 @@ fun WizardScreen(onDone: () -> Unit) {
                     if (shouldAutoOpen) {
                         Explain("자동으로 열고 있어요…")
                     }
-                    PrimaryButton("👉 여기를 누르세요") { openTeslaLogin() }
+                    PrimaryButton("👉 테슬라 로그인 열기") { openTeslaLogin() }
                     if (Prefs.refreshToken.isNotEmpty()) {
                         SecondaryButton("이미 로그인했어요, 다음으로") { go(11) }
                     }

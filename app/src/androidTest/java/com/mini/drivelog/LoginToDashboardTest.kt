@@ -90,8 +90,8 @@ class LoginToDashboardTest {
 
     @Test fun loginCallback_exchangesToken_picksCar_finishes_andServicePolls() {
         ActivityScenario.launch(MainActivity::class.java).use {
-            waitText("테슬라 로그인하기", 15_000)
-            Thread.sleep(2500) // 로그인 화면이 자동으로 열리는 시점까지 기다린 뒤 결과를 보낸다 (실제와 같은 순서)
+            waitText("테슬라 로그인 열기", 15_000)
+            Thread.sleep(1500)
             InstrumentationRegistry.getInstrumentation().runOnMainSync {
                 AuthCallbackBus.deliver(code = "code-test", state = "state-test", error = null)
             }
