@@ -12,8 +12,8 @@ android {
         applicationId = "com.mini.drivelog"
         minSdk = 26
         targetSdk = 35
-        versionCode = 27
-        versionName = "3.0.3"
+        versionCode = 28
+        versionName = "3.0.4"
     }
 
     // 고정 디버그 서명: CI 빌드마다 서명이 달라 '앱이 설치되지 않음'이 뜨던 문제 방지.
