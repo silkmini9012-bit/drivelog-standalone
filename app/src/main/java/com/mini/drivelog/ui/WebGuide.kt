@@ -213,7 +213,13 @@ fun WebGuideScreen(
                         request: WebResourceRequest?
                     ): Boolean {
                         val uri: Uri = request?.url ?: return false
-                        if (uri.scheme == "drivelog" && uri.host == "auth-callback") {
+                        val myDomain = com.mini.drivelog.data.Prefs.domain
+                        val teslaRedirect = myDomain.isNotBlank() &&
+                            uri.host.equals(myDomain, ignoreCase = true) &&
+                            uri.path == "/auth/callback.html" &&
+                            (uri.getQueryParameter("code") != null ||
+                                uri.getQueryParameter("error") != null)
+                        if ((uri.scheme == "drivelog" && uri.host == "auth-callback") || teslaRedirect) {
                             AuthCallbackBus.deliver(
                                 code = uri.getQueryParameter("code"),
                                 state = uri.getQueryParameter("state"),
@@ -539,12 +545,31 @@ fun WebGuideScreen(
             LaunchedEffect(Unit) {
                 var autofillDone = autofillJs == null
                 var cycles = 0
+                var formSeenCycles = 0
                 while (!autoDoneFired) {
                     delay(1500)
                     cycles++
                     if (!currentUrl.contains("developer.tesla.com") &&
                         !currentUrl.contains("auth.tesla.com")
                     ) continue
+                    // 로그인 화면: 로그인 안내만. 서식 안내/복사 안내는 아직 보여주지 않는다.
+                    if (currentUrl.contains("auth.tesla.com")) {
+                        guideText = "테슬라 계정으로 로그인해 주세요"
+                        formSeenCycles = 0
+                        continue
+                    }
+                    // 소개 화면(로그인 전 첫 화면)에 머물면 등록 화면으로 바로 보낸다
+                    val path = Uri.parse(currentUrl).path.orEmpty().trimEnd('/')
+                    if (path.isEmpty() || path.matches(Regex("/[a-z]{2}_[A-Z]{2}"))) {
+                        guideText = "등록 화면으로 가고 있어요…"
+                        webView.loadUrl("https://developer.tesla.com/request")
+                        delay(2500)
+                        continue
+                    }
+                    // 서식이 실제로 보일 때만 자동완성 실패 여부를 센다
+                    webView.evaluateJavascript(
+                        "(function(){return document.querySelectorAll('input:not([type=hidden]):not([type=password]), textarea').length})()"
+                    ) { n -> if ((n?.trim()?.toIntOrNull() ?: 0) >= 2) formSeenCycles++ else formSeenCycles = 0 }
                     // 자동완성은 페이지 로드 때 한 번만 주입하면 SPA 폼이
                     // 늦게 그려지는 경우를 놓친다. 채워질 때까지 같은 주기로
                     // 계속 다시 주입한다 (로그인 후 폼이 나타나는 경우 포함).
@@ -555,7 +580,7 @@ fun WebGuideScreen(
                             val status = result?.trim()?.trim('"').orEmpty()
                             if (status == "filled") {
                                 autofillDone = true
-                            } else if (cycles >= 14) {
+                            } else if (formSeenCycles >= 14) {
                                 // 약 20초 넘게 안 채워지면 복사 폴백을 안내한다.
                                 // 그래도 자동완성 재시도는 계속한다.
                                 guideText = "안 채워지면 닫고 복사 버튼을 쓰세요"
@@ -565,7 +590,7 @@ fun WebGuideScreen(
                     webView.evaluateJavascript(TESLA_SUBMIT_JS) { result ->
                         val status = result?.trim()?.trim('"').orEmpty()
                         guideText = when (status) {
-                            "login" -> "로그인만 해주세요"
+                            "login" -> "테슬라 계정으로 로그인해 주세요"
                             "empty" -> "빈 칸만 적어주세요"
                             "submitted" -> "제출했어요…"
                             else -> guideText

@@ -1474,13 +1474,13 @@ fun WizardScreen(onDone: () -> Unit) {
             // ------------------------------------------------ 8. 테슬라 등록
             8 -> {
                 StepHeader(9, TOTAL_SCREENS, "테슬라에 등록하기", "")
-                Explain("로그인만 해주세요.\n서식과 제출은 앱이 자동으로 해요.")
+                Explain("① 테슬라 계정으로 로그인\n② 앱 등록 서식은 앱이 채우고 제출해요.\n(처음이면 결제수단 등록 화면이 나올 수 있어요)")
                 Spacer(Modifier.height(16.dp))
                 OpenThenDone(
                     task = WebTask(
                         "테슬라에 등록하기",
-                        "로그인만 해주세요",
-                        "https://developer.tesla.com/",
+                        "테슬라 계정으로 로그인해 주세요",
+                        "https://developer.tesla.com/request",
                         autofill = teslaDevAutofillJs(Prefs.domain),
                         scrapeCodes = true,
                         teslaAutoSubmit = true
@@ -1571,7 +1571,7 @@ fun WizardScreen(onDone: () -> Unit) {
                         webTask = WebTask(
                             "연결하기",
                             "코드를 자동으로 찾고 있어요…",
-                            "https://developer.tesla.com/",
+                            "https://developer.tesla.com/dashboard",
                             scrapeCodes = true
                         )
                     }
