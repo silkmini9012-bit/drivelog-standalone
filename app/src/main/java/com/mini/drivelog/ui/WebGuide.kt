@@ -94,6 +94,9 @@ fun WebGuideScreen(
     // true면 테슬라 로그인/등록/허용 화면에서 "지금 할 일"을 큰 노란 글씨로
     // 화면마다 알려주고, 직접 적어야 할 칸을 노랗게 칠해 보여준다.
     teslaGuide: Boolean = false,
+    // 내 테슬라 개발자 앱 이름. 주면 목록에서 그 앱을 찾아 열고(이미 있으면 새로
+    // 만들지 않는다) Client ID/Secret 화면까지 앱이 이동한다.
+    teslaAppName: String? = null,
     // 기존 파일 내용을 이 값으로 바꿔야 할 때(재설치로 키가 바뀐 경우 등)
     // 편집기 내용을 이 값으로 교체한 뒤 자동 커밋한다.
     githubEditorContent: String? = null,
@@ -263,7 +266,8 @@ fun WebGuideScreen(
                         loading = false
                         if (pageUrl != null) currentUrl = pageUrl
                         if (autofillJs != null && pageUrl != null &&
-                            (autofillHostContains == null || pageUrl.contains(autofillHostContains))
+                            (autofillHostContains == null || pageUrl.contains(autofillHostContains)) &&
+                            !Uri.parse(pageUrl).path.orEmpty().startsWith("/dashboard")
                         ) {
                             view?.evaluateJavascript(autofillJs, null)
                         }
@@ -568,9 +572,15 @@ fun WebGuideScreen(
                     // 소개 화면(로그인 전 첫 화면)에 머물면 등록 화면으로 바로 보낸다
                     val path = Uri.parse(currentUrl).path.orEmpty().trimEnd('/')
                     if (path.isEmpty() || path.matches(Regex("/[a-z]{2}_[A-Z]{2}"))) {
-                        guideText = "등록 화면으로 가고 있어요…"
-                        webView.loadUrl("https://developer.tesla.com/request")
+                        guideText = "내 앱 목록을 열고 있어요…"
+                        webView.loadUrl("https://developer.tesla.com/dashboard")
                         delay(2500)
+                        continue
+                    }
+                    // 앱 목록/앱 정보 화면에서는 아무것도 채우거나 누르지 않는다
+                    // (다른 앱 설정을 바꾸거나 새 앱을 또 만들지 않게). 이동은 아래 탐색 루프가 한다.
+                    if (path.startsWith("/dashboard")) {
+                        formSeenCycles = 0
                         continue
                     }
                     // 서식이 실제로 보일 때만 자동완성 실패 여부를 센다
@@ -633,6 +643,39 @@ fun WebGuideScreen(
                         }
                         bigText = text
                         bigHandsOn = handsOn
+                    }
+                }
+            }
+        }
+        // 내 앱 찾아 열기 → Client ID/Secret 화면까지 이동.
+        // 목록에 내 앱이 없을 때(처음 사용자)만 새로 만드는 화면으로 보낸다.
+        if (teslaAppName != null) {
+            LaunchedEffect(Unit) {
+                var noneCount = 0
+                var requestOpened = false
+                val navJs = teslaNavJs(teslaAppName)
+                while (!autoDoneFired) {
+                    delay(1500)
+                    if (!currentUrl.contains("developer.tesla.com")) continue
+                    webView.evaluateJavascript(navJs) { result ->
+                        when (result?.trim()?.trim('"').orEmpty()) {
+                            "opened", "tab" -> {
+                                noneCount = 0
+                                guideText = "내 앱 정보를 열고 있어요…"
+                            }
+                            "revealed", "details" -> {
+                                noneCount = 0
+                                guideText = "코드를 읽고 있어요…"
+                            }
+                            "none" -> {
+                                if (++noneCount >= 3 && teslaAutoSubmit && !requestOpened) {
+                                    requestOpened = true
+                                    guideText = "새 앱을 만들러 가요…"
+                                    webView.loadUrl("https://developer.tesla.com/request")
+                                }
+                            }
+                            else -> noneCount = 0
+                        }
                     }
                 }
             }
@@ -953,9 +996,12 @@ private const val GITHUB_PAGES_TARGET_JS = """
  * 사용자가 복사-붙여넣기를 하지 않아도 앱이 직접 찾는다.
  * 결과는 JSON 문자열: {"id":"...","secret":"..."} (못 찾으면 빈 문자열)
  */
-fun teslaCodesScrapeJs(): String = """
+fun teslaCodesScrapeJs(appName: String? = null): String = """
 (function() {
   var text = document.body ? document.body.innerText : '';
+  // 다른 앱(예: 원래 쓰던 앱) 화면의 코드를 잘못 읽지 않게, 내 앱 이름이 보일 때만 읽는다
+  var mustName = ${JSONObject.quote(appName ?: "")};
+  if (mustName && text.toLowerCase().indexOf(mustName.toLowerCase()) < 0) return JSON.stringify({id: '', secret: ''});
   var inputs = document.querySelectorAll('input:not([type=password]), textarea');
   var values = [];
   for (var i = 0; i < inputs.length; i++) {
@@ -1372,6 +1418,7 @@ private const val TESLA_GUIDE_JS = """
     return 'other';
   }
   if (host.indexOf('developer.tesla.com') >= 0) {
+    if (location.pathname.indexOf('/dashboard') === 0) return 'other';
     if (q('iframe[src*="stripe"], iframe[name*="stripe"], iframe[title*="payment" i]').length) return 'billing';
     var fields = q('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=search]):not([type=password]), textarea, select');
     if (fields.length < 2) return 'other';
@@ -1392,5 +1439,70 @@ private const val TESLA_GUIDE_JS = """
     return 'form-full';
   }
   return 'other';
+})();
+"""
+
+
+/** 사람마다 다른 영문 앱 이름 (테슬라는 한글 이름과 같은 이름을 거절한다) */
+fun teslaAppName(domain: String): String {
+    val suffix = domain.substringBefore('.').replace(Regex("[^A-Za-z0-9]"), "").take(20)
+    return if (suffix.isEmpty()) "DriveLog Personal" else "DriveLog $suffix"
+}
+
+/**
+ * 개발자 대시보드에서 내 앱을 찾아 Client ID/Secret 화면까지 이동한다.
+ * 반환: opened(앱 세부내역 누름) / tab(자격 증명 탭 누름) / revealed(Secret 보기 누름) /
+ *       details(코드 화면) / none(목록에 내 앱 없음) / wait
+ */
+fun teslaNavJs(appName: String): String = """
+(function() {
+  var name = ${JSONObject.quote(appName.lowercase())};
+  function vis(e) { var r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }
+  function q(sel) { return Array.prototype.filter.call(document.querySelectorAll(sel), vis); }
+  if (!document.body) return 'wait';
+  var text = (document.body.innerText || '').toLowerCase();
+  var path = location.pathname;
+  if (path.indexOf('/dashboard') !== 0) return 'wait';
+  var btns = q('button, a, [role=tab], [role=button]');
+  var hasName = text.indexOf(name) >= 0;
+  function label(b) {
+    return ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.title || '')).toLowerCase();
+  }
+  if (hasName && /client\s*id|클라이언트\s*id/.test(text)) {
+    if (!window.__dlRevealed) {
+      var eye = btns.filter(function(b) { return /reveal|show secret|비밀 ?보기|표시|👁/.test(label(b)); });
+      if (eye.length) { window.__dlRevealed = 1; eye.forEach(function(e) { e.click(); }); return 'revealed'; }
+    }
+    return 'details';
+  }
+  if (hasName) {
+    // 앱 정보 화면이면 "자격 증명" 탭
+    var tab = btns.filter(function(b) { return /credential|자격 ?증명|client id/.test(label(b)); });
+    if (tab.length && !window.__dlTabClicked) { window.__dlTabClicked = 1; tab[0].click(); return 'tab'; }
+    // 목록 화면이면 내 앱 카드의 "세부내역 확인"
+    var els = document.querySelectorAll('h1, h2, h3, h4, h5, p, span, div, a');
+    for (var i = 0; i < els.length; i++) {
+      var el = els[i];
+      if (el.children.length > 0) continue;
+      if ((el.innerText || '').trim().toLowerCase() !== name) continue;
+      var box = el;
+      for (var d = 0; d < 7 && box; d++) {
+        box = box.parentElement;
+        if (!box) break;
+        var cand = Array.prototype.filter.call(box.querySelectorAll('button, a'), function(b) {
+          return vis(b) && /세부|detail|view|manage|자세히|보기/.test(label(b));
+        });
+        if (cand.length) {
+          if (window.__dlOpenedAt && Date.now() - window.__dlOpenedAt < 5000) return 'opened';
+          window.__dlOpenedAt = Date.now();
+          cand[0].click();
+          return 'opened';
+        }
+      }
+    }
+    return 'wait';
+  }
+  if (document.readyState === 'complete' && btns.length > 3) return 'none';
+  return 'wait';
 })();
 """

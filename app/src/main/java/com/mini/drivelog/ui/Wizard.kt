@@ -564,7 +564,8 @@ fun WizardScreen(onDone: () -> Unit) {
                     go(task.autoNext)
                 }
             },
-            pollJs = if (task.scrapeCodes) teslaCodesScrapeJs() else null,
+            pollJs = if (task.scrapeCodes) teslaCodesScrapeJs(teslaAppName(Prefs.domain)) else null,
+            teslaAppName = if (task.scrapeCodes) teslaAppName(Prefs.domain) else null,
             onPollResult = if (task.scrapeCodes) { raw ->
                 // evaluateJavascript 결과는 JSON 문자열을 감싼 형태라 한 번 풀어준다
                 runCatching {
@@ -1545,7 +1546,8 @@ fun WizardScreen(onDone: () -> Unit) {
                     task = WebTask(
                         "테슬라에 등록하기",
                         "테슬라 계정으로 로그인해 주세요",
-                        "https://developer.tesla.com/request",
+                        // 목록부터 연다: 내 앱이 이미 있으면 새로 만들지 않고 그 앱을 연다
+                        "https://developer.tesla.com/dashboard",
                         autofill = teslaDevAutofillJs(Prefs.domain),
                         scrapeCodes = true,
                         teslaAutoSubmit = true,
