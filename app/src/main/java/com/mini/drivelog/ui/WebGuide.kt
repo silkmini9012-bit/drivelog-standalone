@@ -409,15 +409,20 @@ fun WebGuideScreen(
                                 guideText = "초록색 Commit changes 버튼을 직접 눌러주세요"
                             }
                         }
-                        // 기존 파일 내용을 바꿔야 하면 먼저 편집기 내용을 교체한다.
-                        // 교체가 확인된 뒤에만 커밋을 누른다 (옛 내용 재커밋 방지).
+                        // 기존 파일 내용을 바꿔야 하면 결합 시퀀스를 주입한다:
+                        // 편집기 내용 교체 → Commit changes... 클릭 →
+                        // 확인 모달의 Commit changes 클릭까지 페이지 안에서 이어서 한다.
+                        // 페이지 로드당 한 번만 돌고(JS 플래그), 내용이 안 들어가면
+                        // 플래그가 풀려 다음 폴링에서 다시 시도한다.
+                        // 기존 로케이터+터치 경로는 내용이 들어간 뒤 보완으로 계속 돈다.
                         if (!contentSet && githubEditorContent != null) {
                             webView.evaluateJavascript(
-                                githubEditorSetJs(githubEditorContent)
+                                githubEditorCommitJs(githubEditorContent)
                             ) { result ->
                                 val status = result?.trim()?.trim('"').orEmpty()
-                                if (status == "set" || status == "already") {
+                                if (status == "submitted" || status == "already") {
                                     contentSet = true
+                                    commitClicked = true
                                     if (!manualCommitGuideShown) {
                                         guideText = "자동으로 올리고 있어요…"
                                     }
@@ -916,6 +921,74 @@ fun githubEditorSetJs(content: String): String {
       return 'set';
     }
     return 'notfound';
+  })();
+  """.trimIndent()
+}
+
+/**
+ * 기존 파일 교체 결합 시퀀스: 편집기 내용 교체부터 2단계 커밋까지
+ * 페이지 안에서 이어서 실행한다.
+ * 1) .cm-content[contenteditable=true] 포커스 → 전체 선택 → 새 내용 삽입
+ *    (React 상태 동기화). 내용이 실제로 들어갔는지 확인한다.
+ * 2) 500ms 뒤 "Commit changes"로 시작하는 버튼 클릭.
+ * 3) 300ms 간격으로 최대 6초, [role=dialog] 안의 정확한 "Commit changes"
+ *    확인 버튼을 찾아 클릭.
+ * 페이지 로드당 한 번만 돈다(window 플래그). 편집기가 없거나 내용이
+ * 안 들어가면 플래그를 풀어 다음 폴링에서 다시 시도한다.
+ * 반환값: "submitted" / "already" / "editor-not-found" / "not-set" / "running"
+ */
+fun githubEditorCommitJs(content: String): String {
+  val quoted = JSONObject.quote(content)
+  return """
+  (function() {
+    var newContent = $quoted;
+    function norm(s) { return (s || '').replace(/\s+/g, ' ').trim(); }
+    if (window.__dlEditorSeqDone) return 'submitted';
+    if (window.__dlEditorSeqRunning) return 'running';
+    var editor = document.querySelector('.cm-content[contenteditable="true"]');
+    if (!editor) return 'editor-not-found';
+    if (norm(editor.innerText) === norm(newContent)) {
+      // 이미 새 내용이면 교체 없이 커밋 단계로 바로 간다
+    } else {
+      editor.focus();
+      document.execCommand('selectAll', false, null);
+      document.execCommand('insertText', false, newContent);
+      if (norm(editor.innerText) !== norm(newContent)) return 'not-set';
+    }
+    window.__dlEditorSeqRunning = true;
+    setTimeout(function() {
+      var buttons = Array.from(document.querySelectorAll('button'));
+      var openBtn = buttons.find(function(b) {
+        return b.innerText && b.innerText.trim().indexOf('Commit changes') === 0;
+      });
+      if (!openBtn || openBtn.disabled) {
+        window.__dlEditorSeqRunning = false;
+        return;
+      }
+      openBtn.click();
+      var tries = 0;
+      var timer = setInterval(function() {
+        tries++;
+        var dialog = document.querySelector('[role="dialog"]');
+        if (dialog) {
+          var confirmBtn = Array.from(dialog.querySelectorAll('button')).find(function(b) {
+            return b.innerText && b.innerText.trim() === 'Commit changes';
+          });
+          if (confirmBtn && !confirmBtn.disabled) {
+            confirmBtn.click();
+            clearInterval(timer);
+            window.__dlEditorSeqRunning = false;
+            window.__dlEditorSeqDone = true;
+            return;
+          }
+        }
+        if (tries > 20) {
+          clearInterval(timer);
+          window.__dlEditorSeqRunning = false;
+        }
+      }, 300);
+    }, 500);
+    return 'submitted';
   })();
   """.trimIndent()
 }

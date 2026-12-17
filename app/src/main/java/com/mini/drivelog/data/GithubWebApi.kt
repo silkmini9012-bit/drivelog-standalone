@@ -111,10 +111,13 @@ object GithubWebApi {
             .header("Referer", referer)
             .header("Origin", BASE)
             .header("X-CSRF-Token", csrf)
+            .header("X-Requested-With", "XMLHttpRequest")
             .post(form)
             .build()
         return client.newCall(request).execute().use { response ->
             storeCookies(response)
+            // 422면 토큰이 낡았을 수 있다. 캐시를 버려 다음 시도가 새로 받게 한다.
+            if (response.code == 422) cachedCsrf = null
             Page(
                 response.code,
                 response.header("Location"),
@@ -147,8 +150,11 @@ object GithubWebApi {
             Regex("""(?i)(authenticity_token["'][^>]*value=["'])[^"']+"""), "$1<hidden>"
         )
         text = text.replace(
-            Regex("""(?i)("(?:csrf|authenticity_token|token|session|cookie)"\s*:\s*")[^"]+"""),
+            Regex("""(?i)("(?:csrf|csrfToken|csrf_token|authenticity_token|token|session|cookie)"\s*:\s*")[^"]+"""),
             "$1<hidden>"
+        )
+        text = text.replace(
+            Regex("""(?i)(data-csrf=["'])[^"']+"""), "$1<hidden>"
         )
         // 긴 hex/base64 덩어리(토큰·세션으로 보이는 값) 제거
         text = text.replace(Regex("""[0-9a-fA-F]{32,}"""), "<hidden>")
@@ -179,18 +185,48 @@ object GithubWebApi {
         """<input[^>]*value=["']([^"']+)["'][^>]*name=["']authenticity_token["']""",
         RegexOption.IGNORE_CASE
     )
+    // React 페이지 임베디드 JSON 형태: "csrfToken":"X" / "csrf_token":"X"
+    private val CSRF_JSON = Regex(
+        """"(?:csrfToken|csrf_token)"\s*:\s*"([^"]+)""""
+    )
+    private val CSRF_DATA_ATTR = Regex(
+        """data-csrf=["']([^"']+)["']""",
+        RegexOption.IGNORE_CASE
+    )
 
     private fun parseCsrf(html: String): String? =
         CSRF_META.find(html)?.groupValues?.get(1)
             ?: CSRF_META_REVERSED.find(html)?.groupValues?.get(1)
+            ?: CSRF_JSON.find(html)?.groupValues?.get(1)
             ?: AUTH_TOKEN_INPUT.find(html)?.groupValues?.get(1)
             ?: AUTH_TOKEN_INPUT_REVERSED.find(html)?.groupValues?.get(1)
+            ?: CSRF_DATA_ATTR.find(html)?.groupValues?.get(1)
 
-    /** 페이지를 받아 CSRF 토큰을 꺼낸다. 로그인으로 튕기면 null. */
-    private fun fetchCsrf(context: Context, pageUrl: String): String? {
-        val page = get(context, pageUrl)
-        if (page.code != 200) return null
-        return parseCsrf(page.body)
+    // 세션 동안 재사용한다. 422가 나면 낡은 토큰으로 보고 새로 받는다.
+    @Volatile
+    private var cachedCsrf: String? = null
+
+    /**
+     * 후보 페이지를 순서대로 받아 CSRF 토큰을 꺼낸다.
+     * 실기기에서 편집 페이지에서만 토큰을 못 찾는 경우(csrf-missing)가 있어
+     * 저장소 첫 화면 → 편집/폼 페이지 → github.com 첫 화면 순으로 시도한다.
+     * 캐시가 있으면 먼저 쓰고, forceRefresh면 캐시를 버리고 다시 받는다.
+     */
+    private fun fetchCsrf(
+        context: Context,
+        candidateUrls: List<String>,
+        forceRefresh: Boolean = false
+    ): String? {
+        if (!forceRefresh) cachedCsrf?.let { return it }
+        if (forceRefresh) cachedCsrf = null
+        for (url in candidateUrls) {
+            val page = get(context, url)
+            if (page.code != 200) continue
+            val token = parseCsrf(page.body) ?: continue
+            cachedCsrf = token
+            return token
+        }
+        return null
     }
 
     private fun encodePath(path: String): String =
@@ -205,8 +241,10 @@ object GithubWebApi {
             val repo = "$username.github.io"
             runCatching {
                 val formUrl = "$BASE/new?name=${Uri.encode(repo)}&visibility=public"
-                val csrf = fetchCsrf(context, formUrl)
-                    ?: return@runCatching Result(false, "csrf-missing")
+                val csrf = fetchCsrf(
+                    context,
+                    listOf("$BASE/$username/$repo", formUrl, "$BASE/")
+                ) ?: return@runCatching Result(false, "csrf-missing")
                 val page = postForm(
                     context = context,
                     url = "$BASE/repositories",
@@ -251,8 +289,10 @@ object GithubWebApi {
         val repo = "$username.github.io"
         runCatching {
             val formUrl = "$BASE/$username/$repo/new/main?filename=${Uri.encode(path)}"
-            val csrf = fetchCsrf(context, formUrl)
-                ?: return@runCatching Result(false, "csrf-missing")
+            val csrf = fetchCsrf(
+                context,
+                listOf("$BASE/$username/$repo", formUrl, "$BASE/")
+            ) ?: return@runCatching Result(false, "csrf-missing")
             val page = postForm(
                 context = context,
                 url = "$BASE/$username/$repo/create/main/${encodePath(path)}",
@@ -356,8 +396,21 @@ object GithubWebApi {
             if (page.code != 200) {
                 return Result(false, "${page.code} edit ${snippet(page.body)}".trim())
             }
-            val csrf = parseCsrf(page.body)
-                ?: return Result(false, "csrf-missing")
+            // 편집 페이지에서 토큰을 못 찾으면 저장소 첫 화면/첫 화면에서 찾는다.
+            // 재시도(attempt>0)에서는 캐시를 버리고 새로 받는다.
+            val csrf = if (attempt > 0) {
+                fetchCsrf(
+                    context,
+                    listOf("$BASE/$username/$repo", editUrl, "$BASE/"),
+                    forceRefresh = true
+                )
+            } else {
+                parseCsrf(page.body)?.also { cachedCsrf = it }
+                    ?: fetchCsrf(
+                        context,
+                        listOf("$BASE/$username/$repo", editUrl, "$BASE/")
+                    )
+            } ?: return Result(false, "csrf-missing")
             // sha는 API를 우선하고, 안 되면 편집 페이지 HTML에서 찾는다.
             val sha = fetchFileShaViaApi(username, path)
                 ?: SHA_PATTERNS.firstNotNullOfOrNull { pattern ->
