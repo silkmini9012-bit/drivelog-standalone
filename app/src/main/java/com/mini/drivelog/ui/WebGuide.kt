@@ -299,12 +299,27 @@ fun WebGuideScreen(
             LaunchedEffect(Unit) {
                 var commitClicked = false
                 var contentSet = githubEditorContent == null
+                var editorSinceMs: Long? = null
+                var manualCommitGuideShown = false
                 while (!autoDoneFired) {
                     delay(1000)
                     val page = currentUrl
                     val isEditor = page.contains("github.com/") &&
                         (page.contains("/new/") || page.contains("/edit/"))
                     if (isEditor) {
+                        // 내용이 교체된 뒤부터 시간을 잰다. 교체 전에 커밋 버튼을
+                        // 누르라고 안내하면 옛 내용이 올라갈 수 있기 때문이다.
+                        if (contentSet) {
+                            val since = editorSinceMs ?: System.currentTimeMillis().also {
+                                editorSinceMs = it
+                            }
+                            if (!manualCommitGuideShown &&
+                                System.currentTimeMillis() - since >= 25_000L
+                            ) {
+                                manualCommitGuideShown = true
+                                guideText = "초록색 Commit changes 버튼을 눌러주세요"
+                            }
+                        }
                         // 기존 파일 내용을 바꿔야 하면 먼저 편집기 내용을 교체한다.
                         // 교체가 확인된 뒤에만 커밋을 누른다 (옛 내용 재커밋 방지).
                         if (!contentSet && githubEditorContent != null) {
@@ -314,7 +329,9 @@ fun WebGuideScreen(
                                 val status = result?.trim()?.trim('"').orEmpty()
                                 if (status == "set" || status == "already") {
                                     contentSet = true
-                                    guideText = "자동으로 올리고 있어요…"
+                                    if (!manualCommitGuideShown) {
+                                        guideText = "자동으로 올리고 있어요…"
+                                    }
                                 }
                             }
                         } else {
@@ -322,14 +339,19 @@ fun WebGuideScreen(
                                 val status = result?.trim()?.trim('"').orEmpty()
                                 if (status == "clicked" || status == "dialog") {
                                     commitClicked = true
-                                    guideText = "자동으로 올리고 있어요…"
+                                    if (!manualCommitGuideShown) {
+                                        guideText = "자동으로 올리고 있어요…"
+                                    }
                                 }
                             }
                         }
-                    } else if (commitClicked && page.contains("github.com/")) {
-                        // 커밋 완료 후 파일/저장소 페이지로 이동한 상태
-                        delay(800)
-                        fireAutoDone()
+                    } else {
+                        editorSinceMs = null
+                        if (commitClicked && page.contains("github.com/")) {
+                            // 커밋 완료 후 파일/저장소 페이지로 이동한 상태
+                            delay(800)
+                            fireAutoDone()
+                        }
                     }
                 }
             }

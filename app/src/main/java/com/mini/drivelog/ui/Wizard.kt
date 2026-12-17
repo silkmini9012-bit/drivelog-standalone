@@ -28,14 +28,18 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -49,6 +53,7 @@ import com.mini.drivelog.data.VehicleInfo
 import com.mini.drivelog.service.PollService
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.security.SecureRandom
 
 // 화면 순서 (화면 하나에 큰 버튼 하나)
@@ -130,12 +135,16 @@ private fun SecondaryButton(text: String, onClick: () -> Unit) {
 /**
  * 처음 설정 안내.
  * 원칙: 화면마다 큰 버튼 하나, 어려운 말과 기술 값은 보여주지 않는다.
- * 사용자는 "여기를 누르세요"를 누르고, 로그인하고, 초록 버튼만 누르면 된다.
+ * 사용자는 큰 버튼을 누르거나, 자동으로 열린 페이지에서 로그인하고,
+ * 초록 버튼만 누르면 된다.
  */
+@OptIn(ExperimentalComposeUiApi::class)
 @Composable
 fun WizardScreen(onDone: () -> Unit) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val scope = rememberCoroutineScope()
     var screen by remember { mutableIntStateOf(Prefs.wizardStep.coerceIn(0, TOTAL_SCREENS - 1)) }
     var webTask by remember { mutableStateOf<WebTask?>(null) }
@@ -152,6 +161,18 @@ fun WizardScreen(onDone: () -> Unit) {
     var autoConnect by remember { mutableStateOf(false) }
     // Pages 자동 켜기가 끝나면 확인을 자동으로 시작한다
     var pagesCheckTrigger by remember { mutableIntStateOf(0) }
+    // 단계별 자동 열기 시도 여부. 웹 화면이 열리면 단계 화면이 컴포지션에서
+    // 빠지므로, 여기에 남겨야 수동으로 닫았을 때 다시 열지 않는다.
+    // 다른 단계로 이동하면 아래 LaunchedEffect(screen)에서 비워서
+    // 그 단계에 새로 들어올 때만 다시 자동 열기를 허용한다.
+    val autoOpenAttemptedSteps = remember { mutableStateMapOf<Int, Boolean>() }
+    // 저장소/파일 확인 결과도 단계별로 남긴다. 웹 화면을 닫고 돌아왔을 때
+    // 내용이 다른 파일인지 다시 확인하기 전에도 올바른 편집 페이지를 열기 위함이다.
+    val verifiedChecks = remember { mutableStateMapOf<Int, GithubApi.Check>() }
+
+    fun markAutoOpenAttempted(step: Int) {
+        autoOpenAttemptedSteps[step] = true
+    }
 
     fun go(next: Int) {
         screen = next.coerceIn(0, TOTAL_SCREENS - 1)
@@ -201,10 +222,23 @@ fun WizardScreen(onDone: () -> Unit) {
         }
     }
 
-    // 이름/도메인이 없는데 뒷단계로 복귀한 경우(재설치 등) 로그인 단계로 돌린다
+    // 이름/도메인이 없는데 뒷단계로 복귀한 경우(재설치 등) 로그인 단계로 돌린다.
+    // 단계가 바뀌면 이전 단계의 자동 열기 기록을 지운다. 같은 단계에서
+    // 웹 화면만 닫은 경우에는 screen이 바뀌지 않아 기록이 남아 다시 열지 않는다.
     LaunchedEffect(screen) {
+        autoOpenAttemptedSteps.keys.retainAll(setOf(screen))
         if (screen in 3..7 && username.value.isBlank()) {
             go(2)
+        }
+    }
+
+    // 단계 화면이 보일 때는 로그인에서 남은 키보드를 숨긴다.
+    // 입력칸을 직접 누르면 다시 열리므로 수동 입력 폴백은 그대로 쓸 수 있다.
+    val wizardVisible = webTask == null
+    LaunchedEffect(screen, wizardVisible) {
+        if (wizardVisible) {
+            focusManager.clearFocus(force = true)
+            keyboardController?.hide()
         }
     }
 
@@ -300,18 +334,43 @@ fun WizardScreen(onDone: () -> Unit) {
         return
     }
 
-    // 웹 화면을 여는 화면 공통: 처음엔 "여기를 누르세요", 다녀오면 "다 했어요"
+    // 웹 화면을 여는 화면 공통.
+    // 처음 들어오면 필요할 때 자동으로 열고, 수동으로 닫고 돌아오면
+    // 다시 열 수 있는 큰 버튼을 보여준다 (자동으로 다시 열지는 않는다).
     @Composable
     fun OpenThenDone(
         openLabel: String = "👉 여기를 누르세요",
         task: WebTask,
-        next: Int
+        next: Int,
+        autoOpenOnEntry: Boolean = false
     ) {
+        val shouldAutoOpen = autoOpenOnEntry &&
+            returnedFrom != screen &&
+            autoOpenAttemptedSteps[screen] != true
+        LaunchedEffect(screen, task.url, shouldAutoOpen) {
+            if (!shouldAutoOpen) return@LaunchedEffect
+            delay(1000)
+            if (webTask == null && returnedFrom != screen &&
+                autoOpenAttemptedSteps[screen] != true
+            ) {
+                markAutoOpenAttempted(screen)
+                webTask = task
+            }
+        }
         if (returnedFrom == screen) {
-            PrimaryButton("✅ 다 했어요, 다음으로") { go(next) }
-            SecondaryButton("다시 열기") { webTask = task }
+            PrimaryButton("👉 여기를 누르세요") {
+                markAutoOpenAttempted(screen)
+                webTask = task
+            }
+            SecondaryButton("✅ 다 했어요, 다음으로") { go(next) }
         } else {
-            PrimaryButton(openLabel) { webTask = task }
+            if (shouldAutoOpen) {
+                Explain("자동으로 열고 있어요…")
+            }
+            PrimaryButton(openLabel) {
+                markAutoOpenAttempted(screen)
+                webTask = task
+            }
         }
     }
 
@@ -320,7 +379,9 @@ fun WizardScreen(onDone: () -> Unit) {
      * 파일은 존재가 아니라 내용까지 비교한다 (재설치 시 옛 공개키 파일이 남아
      * 있으면 존재 확인만으로는 영원히 막히기 때문이다).
      * - 이미 맞으면 열지 않고 "이미 올라가 있어요 ✅" 후 자동 진행
-     * - 내용은 있는데 다르면(MISMATCH) 편집 페이지로 열어 내용을 교체한다
+     * - 없거나 내용이 다르면 약 1초 뒤 웹 화면을 자동으로 연다
+     * - 내용이 다르면(MISMATCH) 편집 페이지로 열어 내용을 교체한다
+     * - 수동으로 닫고 돌아오면 자동으로 다시 열지 않고 큰 버튼을 보여준다
      * - 앱을 껐다 켜서 중간 단계로 돌아와도 끝난 단계는 건너뜀
      * 확인 간격은 파일(raw) 20초/저장소(api) 30초, 제한 시 60초.
      * 자동 확인이 막혀도 직접 넘어가는 큰 버튼을 항상 보여준다.
@@ -335,12 +396,21 @@ fun WizardScreen(onDone: () -> Unit) {
         next: Int,
         intervalMs: Long = 20_000L
     ) {
-        var lastCheck by remember(checkKey) { mutableStateOf<GithubApi.Check?>(null) }
+        val step = screen
+        var lastCheck by remember(checkKey) {
+            mutableStateOf(verifiedChecks[step])
+        }
+        // 이전 진입에서 남은 결과가 아니라 이번 진입에서 새로 확인한
+        // 결과일 때만 자동 열기를 시작한다.
+        var checkFresh by remember(checkKey) { mutableStateOf(false) }
+        var checkSlow by remember(checkKey) { mutableStateOf(false) }
         LaunchedEffect(checkKey) {
             while (true) {
                 val result = runCatching { check() }
                     .getOrDefault(GithubApi.Check.NOT_DONE)
                 lastCheck = result
+                verifiedChecks[step] = result
+                checkFresh = true
                 if (result == GithubApi.Check.DONE) {
                     delay(1000)
                     go(next)
@@ -351,34 +421,65 @@ fun WizardScreen(onDone: () -> Unit) {
                 )
             }
         }
-        when (lastCheck) {
-            GithubApi.Check.DONE -> Explain(alreadyDoneText)
-            null -> {
-                // 첫 확인이 끝나기 전에는 열기 버튼을 보여주지 않는다.
-                // 내용이 다른 파일에 새 파일 URL을 열면 막히기 때문이다.
+        LaunchedEffect(checkKey) {
+            delay(3000)
+            if (verifiedChecks[step] == null) checkSlow = true
+        }
+        val task = if (lastCheck == GithubApi.Check.MISMATCH && editTask != null) {
+            editTask
+        } else {
+            newTask
+        }
+        val shouldAutoOpen = checkFresh &&
+            (lastCheck == GithubApi.Check.NOT_DONE ||
+                lastCheck == GithubApi.Check.MISMATCH) &&
+            returnedFrom != step &&
+            autoOpenAttemptedSteps[step] != true
+        LaunchedEffect(checkKey, lastCheck, shouldAutoOpen) {
+            if (!shouldAutoOpen) return@LaunchedEffect
+            delay(1000)
+            if (webTask == null && returnedFrom != step &&
+                autoOpenAttemptedSteps[step] != true
+            ) {
+                markAutoOpenAttempted(step)
+                webTask = task
+            }
+        }
+        when {
+            lastCheck == GithubApi.Check.DONE -> Explain(alreadyDoneText)
+            returnedFrom == step -> {
+                if (lastCheck == GithubApi.Check.MISMATCH) {
+                    Explain("내용이 달라서 다시 올려야 해요.")
+                }
+                OpenThenDone(task = task, next = next)
+            }
+            lastCheck == null && !checkSlow -> {
                 Spacer(Modifier.height(8.dp))
                 CircularProgressIndicator(modifier = Modifier.size(48.dp))
                 Explain("확인하고 있어요…")
             }
-            else -> {
-                val task = if (lastCheck == GithubApi.Check.MISMATCH && editTask != null) {
-                    editTask
-                } else {
-                    newTask
-                }
+            shouldAutoOpen -> {
                 if (lastCheck == GithubApi.Check.MISMATCH) {
-                    Explain("내용이 달라서 다시 올려야 해요.\n아래 버튼을 누르면 앱이 자동으로 고쳐요.")
+                    Explain("내용이 달라서 다시 올려요.\n자동으로 열고 있어요…")
+                } else {
+                    Explain("자동으로 열고 있어요…")
                 }
-                Spacer(Modifier.height(8.dp))
-                CircularProgressIndicator(modifier = Modifier.size(48.dp))
-                Explain("확인하고 있어요…")
-                Spacer(Modifier.height(8.dp))
+                OpenThenDone(task = task, next = next)
+            }
+            lastCheck == GithubApi.Check.RATE_LIMITED -> {
+                Explain("확인이 잠깐 막혔어요.\n아래 버튼을 눌러주세요.")
+                OpenThenDone(task = task, next = next)
+            }
+            else -> {
+                // 확인이 오래 걸리거나 이미 자동 열기를 시도한 경우에도
+                // 기다리라는 말만 보여주지 않고 누를 버튼을 바로 보여준다.
+                Explain("아래 버튼을 눌러주세요.")
                 OpenThenDone(task = task, next = next)
             }
         }
         // 자동 확인이 막혀도 직접 넘어갈 수 있게 항상 보여준다
         // (웹 화면을 다녀온 뒤에는 OpenThenDone이 같은 버튼을 보여주므로 중복 방지)
-        if (returnedFrom != screen) {
+        if (returnedFrom != step) {
             Spacer(Modifier.height(12.dp))
             PrimaryButton("✅ 다 했어요, 다음으로") { go(next) }
         }
@@ -573,7 +674,7 @@ fun WizardScreen(onDone: () -> Unit) {
             // ------------------------------------------------ 3. 저장소 만들기
             3 -> {
                 StepHeader(4, TOTAL_SCREENS, "GitHub에 올리기", "")
-                Explain("페이지가 열리면 앱이 자동으로 만들어요.\n잠깐만 기다리세요.")
+                Explain("앱이 자동으로 만들어요.")
                 Spacer(Modifier.height(16.dp))
                 VerifiedOpenStep(
                     checkKey = "repo-$user",
@@ -598,7 +699,7 @@ fun WizardScreen(onDone: () -> Unit) {
             4, 5, 6 -> {
                 val index = screen - 4
                 StepHeader(screen + 1, TOTAL_SCREENS, "파일 올리기 ${index + 1} / 3", "")
-                Explain("페이지가 열리면 앱이 자동으로 올려요.\n잠깐만 기다리세요.")
+                Explain("앱이 자동으로 올려요.")
                 Spacer(Modifier.height(16.dp))
                 // 내용이 비어 있으면 Commit changes 버튼이 비활성화되므로
                 // 세 파일 모두 반드시 비어 있지 않은 내용을 채운다.
@@ -666,6 +767,25 @@ fun WizardScreen(onDone: () -> Unit) {
                 StepHeader(8, TOTAL_SCREENS, "주소 켜기", "")
                 var checking by remember { mutableStateOf(false) }
                 var failed by remember { mutableStateOf(false) }
+                var pagesPrechecking by remember {
+                    mutableStateOf(
+                        returnedFrom != screen &&
+                            autoOpenAttemptedSteps[screen] != true
+                    )
+                }
+                var pagesOpening by remember { mutableStateOf(false) }
+                val pagesTask = WebTask(
+                    "주소 켜기",
+                    "자동으로 켜고 있어요…",
+                    "https://github.com/$user/$repo/settings/pages",
+                    autofill = githubPagesAutoJs(),
+                    autofillHost = "github.com",
+                    pagesAuto = true
+                )
+                fun openPages() {
+                    markAutoOpenAttempted(screen)
+                    webTask = pagesTask
+                }
                 // Pages 자동 켜기가 끝나 돌아오면 확인까지 자동으로 시작
                 LaunchedEffect(pagesCheckTrigger) {
                     if (pagesCheckTrigger > 0) {
@@ -673,8 +793,47 @@ fun WizardScreen(onDone: () -> Unit) {
                         checking = true
                     }
                 }
+                // 들어오자마자 이미 켜져 있는지 최대 3초만 확인한다.
+                // 켜져 있으면 바로 다음으로, 아니면 설정 페이지를 자동으로 연다.
+                // 수동으로 닫고 돌아온 경우에는 다시 자동으로 열지 않는다.
+                LaunchedEffect(Unit) {
+                    if (returnedFrom == screen ||
+                        autoOpenAttemptedSteps[screen] == true ||
+                        checking || failed
+                    ) {
+                        pagesPrechecking = false
+                        return@LaunchedEffect
+                    }
+                    pagesPrechecking = true
+                    val live = withTimeoutOrNull(3000) {
+                        runCatching {
+                            val fetched = TeslaApi.fetchText(
+                                "https://${Prefs.domain}/.well-known/appspecific/com.tesla.3p.public-key.pem"
+                            )
+                            val callbackPage = TeslaApi.fetchText(
+                                "https://${Prefs.domain}/auth/callback.html"
+                            )
+                            KeyManager.normalizePem(fetched) ==
+                                KeyManager.normalizePem(Prefs.publicKeyPem) &&
+                                callbackPage.contains("drivelog://auth-callback")
+                        }.getOrDefault(false)
+                    } == true
+                    pagesPrechecking = false
+                    if (live) {
+                        go(8)
+                        return@LaunchedEffect
+                    }
+                    pagesOpening = true
+                    delay(1000)
+                    if (webTask == null && returnedFrom != screen &&
+                        autoOpenAttemptedSteps[screen] != true
+                    ) {
+                        openPages()
+                    }
+                    pagesOpening = false
+                }
                 if (checking) {
-                    Explain("확인하고 있어요…\n잠시만 기다려 주세요.")
+                    Explain("확인하고 있어요…")
                     Spacer(Modifier.height(24.dp))
                     CircularProgressIndicator(modifier = Modifier.size(56.dp))
                 } else if (failed) {
@@ -684,43 +843,26 @@ fun WizardScreen(onDone: () -> Unit) {
                         checking = true
                         failed = false
                     }
-                    SecondaryButton("주소 켜는 페이지 다시 열기") {
-                        webTask = WebTask(
-                            "주소 켜기",
-                            "자동으로 켜고 있어요…",
-                            "https://github.com/$user/$repo/settings/pages",
-                            autofill = githubPagesAutoJs(),
-                            autofillHost = "github.com",
-                            pagesAuto = true
-                        )
-                    }
+                    SecondaryButton("주소 켜는 페이지 다시 열기") { openPages() }
                 } else if (returnedFrom == screen) {
                     Explain("다 하셨으면\n아래 버튼을 눌러주세요.\n앱이 자동으로 확인해요.")
                     Spacer(Modifier.height(16.dp))
                     PrimaryButton("👉 확인하기") { checking = true }
-                    SecondaryButton("다시 열기") {
-                        webTask = WebTask(
-                            "주소 켜기",
-                            "자동으로 켜고 있어요…",
-                            "https://github.com/$user/$repo/settings/pages",
-                            autofill = githubPagesAutoJs(),
-                            autofillHost = "github.com",
-                            pagesAuto = true
-                        )
-                    }
-                } else {
-                    Explain("페이지가 열리면 앱이 자동으로 켜요.\n잠깐만 기다리세요.")
+                    SecondaryButton("다시 열기") { openPages() }
+                } else if (pagesPrechecking) {
+                    Explain("확인하고 있어요…")
+                    Spacer(Modifier.height(24.dp))
+                    CircularProgressIndicator(modifier = Modifier.size(56.dp))
                     Spacer(Modifier.height(16.dp))
-                    PrimaryButton("👉 여기를 누르세요") {
-                        webTask = WebTask(
-                            "주소 켜기",
-                            "자동으로 켜고 있어요…",
-                            "https://github.com/$user/$repo/settings/pages",
-                            autofill = githubPagesAutoJs(),
-                            autofillHost = "github.com",
-                            pagesAuto = true
-                        )
-                    }
+                    PrimaryButton("👉 여기를 누르세요") { openPages() }
+                } else if (pagesOpening) {
+                    Explain("자동으로 열고 있어요…")
+                    Spacer(Modifier.height(16.dp))
+                    PrimaryButton("👉 여기를 누르세요") { openPages() }
+                } else {
+                    Explain("아래 버튼을 눌러주세요.")
+                    Spacer(Modifier.height(16.dp))
+                    PrimaryButton("👉 여기를 누르세요") { openPages() }
                 }
                 LaunchedEffect(checking) {
                     if (!checking) return@LaunchedEffect
@@ -757,7 +899,7 @@ fun WizardScreen(onDone: () -> Unit) {
             // ------------------------------------------------ 8. 테슬라 등록
             8 -> {
                 StepHeader(9, TOTAL_SCREENS, "테슬라에 등록하기", "")
-                Explain("테슬라 페이지가 열려요.\n로그인만 해주세요.\n서식과 제출은 앱이 자동으로 해요.")
+                Explain("로그인만 해주세요.\n서식과 제출은 앱이 자동으로 해요.")
                 Spacer(Modifier.height(16.dp))
                 OpenThenDone(
                     task = WebTask(
@@ -768,7 +910,8 @@ fun WizardScreen(onDone: () -> Unit) {
                         scrapeCodes = true,
                         teslaAutoSubmit = true
                     ),
-                    next = 9
+                    next = 9,
+                    autoOpenOnEntry = true
                 )
                 var showFallback by remember { mutableStateOf(false) }
                 SecondaryButton(if (showFallback) "접기" else "안 채워졌으면 여기를 누르세요") {
@@ -845,7 +988,7 @@ fun WizardScreen(onDone: () -> Unit) {
                     PrimaryButton("👉 연결하기") { connect() }
                     SecondaryButton("자동으로 못 찾았으면 여기를 누르세요") { manualPaste = true }
                 } else if (!manualPaste) {
-                    Explain("테슬라 페이지에 나온 코드를\n앱이 자동으로 찾아요.\n페이지를 열고 잠깐 기다리세요.")
+                    Explain("테슬라 페이지에 나온 코드를\n앱이 자동으로 찾아요.\n아래 버튼을 눌러주세요.")
                     Spacer(Modifier.height(16.dp))
                     PrimaryButton(
                         if (returnedFrom == screen) "👉 다시 열기" else "👉 테슬라 페이지 열기"
@@ -897,32 +1040,52 @@ fun WizardScreen(onDone: () -> Unit) {
             // ------------------------------------------------ 10. 테슬라 로그인
             10 -> {
                 StepHeader(11, TOTAL_SCREENS, "테슬라 로그인하기", "")
-                Explain("테슬라 로그인 페이지가 열려요.\n로그인하고 허용만 눌러주세요.\n이것만 직접 눌러주세요.")
+                Explain("로그인하고 허용만 눌러주세요.\n이것만 직접 눌러주세요.")
                 Spacer(Modifier.height(16.dp))
+
+                fun openTeslaLogin() {
+                    markAutoOpenAttempted(screen)
+                    val state = ByteArray(16).also { SecureRandom().nextBytes(it) }
+                        .joinToString("") { "%02x".format(it) }
+                    Prefs.oauthState = state
+                    val url = Uri.parse("https://auth.tesla.com/oauth2/v3/authorize").buildUpon()
+                        .appendQueryParameter("client_id", Prefs.clientId)
+                        .appendQueryParameter("locale", "ko-KR")
+                        .appendQueryParameter("prompt", "login")
+                        .appendQueryParameter("redirect_uri", "https://${Prefs.domain}/auth/callback.html")
+                        .appendQueryParameter("response_type", "code")
+                        .appendQueryParameter("scope", TeslaApi.SCOPES)
+                        .appendQueryParameter("state", state)
+                        .build()
+                        .toString()
+                    webTask = WebTask(
+                        "테슬라 로그인하기",
+                        "로그인하고 허용만 눌러주세요",
+                        url
+                    )
+                }
+
+                val shouldAutoOpen = !busy &&
+                    Prefs.refreshToken.isEmpty() &&
+                    returnedFrom != screen &&
+                    autoOpenAttemptedSteps[screen] != true
+                LaunchedEffect(screen, shouldAutoOpen) {
+                    if (!shouldAutoOpen) return@LaunchedEffect
+                    delay(1000)
+                    if (webTask == null && !busy && returnedFrom != screen &&
+                        autoOpenAttemptedSteps[screen] != true
+                    ) {
+                        openTeslaLogin()
+                    }
+                }
                 if (busy) {
                     CircularProgressIndicator(modifier = Modifier.size(56.dp))
                     Explain("연결하고 있어요…")
                 } else {
-                    PrimaryButton("👉 로그인 열기") {
-                        val state = ByteArray(16).also { SecureRandom().nextBytes(it) }
-                            .joinToString("") { "%02x".format(it) }
-                        Prefs.oauthState = state
-                        val url = Uri.parse("https://auth.tesla.com/oauth2/v3/authorize").buildUpon()
-                            .appendQueryParameter("client_id", Prefs.clientId)
-                            .appendQueryParameter("locale", "ko-KR")
-                            .appendQueryParameter("prompt", "login")
-                            .appendQueryParameter("redirect_uri", "https://${Prefs.domain}/auth/callback.html")
-                            .appendQueryParameter("response_type", "code")
-                            .appendQueryParameter("scope", TeslaApi.SCOPES)
-                            .appendQueryParameter("state", state)
-                            .build()
-                            .toString()
-                        webTask = WebTask(
-                            "테슬라 로그인하기",
-                            "로그인하고 허용만 눌러주세요",
-                            url
-                        )
+                    if (shouldAutoOpen) {
+                        Explain("자동으로 열고 있어요…")
                     }
+                    PrimaryButton("👉 여기를 누르세요") { openTeslaLogin() }
                     if (Prefs.refreshToken.isNotEmpty()) {
                         SecondaryButton("이미 로그인했어요, 다음으로") { go(11) }
                     }
