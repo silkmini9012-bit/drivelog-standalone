@@ -67,12 +67,18 @@ fun WebGuideScreen(
     // 예: 테슬라 등록 후 화면에 나온 코드를 사용자가 복사하지 않아도 앱이 직접 읽는다.
     pollJs: String? = null,
     onPollResult: ((String) -> Unit)? = null,
+    // true면 github.com/login·/signup에서 Google 로그인 버튼을 찾아
+    // 화면에 보이게 스크롤+강조하고 자동으로 눌러준다.
+    // (구글 계정으로 만든 GitHub 계정은 비밀번호 로그인이 안 된다)
+    githubGoogleLogin: Boolean = false,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
     var loading by remember { mutableStateOf(true) }
     var currentUrl by remember { mutableStateOf(url) }
     var usernameFound by remember { mutableStateOf(false) }
+    // 안내 문구. Google 버튼을 못 찾으면 폴백 문구로 바뀐다.
+    var guideText by remember { mutableStateOf(guide) }
 
     // 로그인된 GitHub 이름 자동 감지 (한 번만 알린다)
     fun detectGithubUsername(view: WebView?) {
@@ -106,7 +112,7 @@ fun WebGuideScreen(
             Column(modifier = Modifier.weight(1f)) {
                 Text(title, fontWeight = FontWeight.Bold, fontSize = 20.sp)
                 Text(
-                    guide,
+                    guideText,
                     fontSize = 19.sp,
                     lineHeight = 26.sp,
                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
@@ -177,6 +183,36 @@ fun WebGuideScreen(
                 }
             }
         }
+        // GitHub 로그인/가입 페이지에서 Google 버튼을 찾아 자동으로 눌러준다.
+        // 버튼은 비밀번호 폼 아래에 있어 모바일 화면 밖에 있는 경우가 많다.
+        if (githubGoogleLogin) {
+            LaunchedEffect(Unit) {
+                var notFoundCount = 0
+                while (!usernameFound) {
+                    delay(1200)
+                    val page = currentUrl
+                    val isGithubAuthPage = page.contains("github.com/login") ||
+                        page.contains("github.com/signup")
+                    if (!isGithubAuthPage) continue
+                    webView.evaluateJavascript(GITHUB_GOOGLE_LOGIN_JS) { result ->
+                        val status = result?.trim()?.trim('"').orEmpty()
+                        when (status) {
+                            "clicked", "found" -> {
+                                notFoundCount = 0
+                                guideText = "구글 계정으로 로그인하세요."
+                            }
+                            "notfound" -> {
+                                notFoundCount++
+                                // 몇 번 찾아도 없으면 직접 누르라고 안내한다
+                                if (notFoundCount >= 4) {
+                                    guideText = "아래로 내려서 Google 버튼을 누르세요."
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // 페이지에서 값 읽어오기 (테슬라 코드 자동 찾기 등)
         if (pollJs != null && onPollResult != null) {
             LaunchedEffect(Unit) {
@@ -201,6 +237,42 @@ private const val GITHUB_USERNAME_JS =
 
 private val GITHUB_USERNAME_REGEX =
     Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$")
+
+/**
+ * github.com/login·/signup에서 Google 로그인 버튼을 찾아
+ * 화면 가운데로 스크롤하고 굵게 강조한 뒤 0.8초 뒤 자동으로 누른다.
+ * 구글 계정으로 만든 계정은 비밀번호 로그인이 안 되고,
+ * Google 버튼은 폼 아래쪽이라 모바일에서는 화면 밖에 숨어 있다.
+ * 반환값: "clicked"(이미 눌렀음) / "found"(찾아서 누를 예정) / "notfound"
+ */
+private const val GITHUB_GOOGLE_LOGIN_JS = """
+(function() {
+  if (window.__dlGoogleClicked) return 'clicked';
+  var els = document.querySelectorAll('a, button, [role="button"], input[type="submit"], input[type="button"]');
+  for (var i = 0; i < els.length; i++) {
+    var el = els[i];
+    var t = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '') +
+             ' ' + (el.value || '') + ' ' + (el.title || '')).toLowerCase();
+    if (t.indexOf('google') < 0) continue;
+    // 화면에 보이는 것만 (숨은 요소 제외)
+    var r = el.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) continue;
+    el.scrollIntoView({block: 'center', behavior: 'smooth'});
+    el.style.outline = '5px solid #4285F4';
+    el.style.outlineOffset = '3px';
+    el.style.borderRadius = '10px';
+    if (!window.__dlGoogleScheduled) {
+      window.__dlGoogleScheduled = true;
+      setTimeout(function() {
+        window.__dlGoogleClicked = true;
+        el.click();
+      }, 800);
+    }
+    return 'found';
+  }
+  return 'notfound';
+})();
+"""
 
 /**
  * developer.tesla.com 앱 등록 폼 자동완성 JS (best-effort).

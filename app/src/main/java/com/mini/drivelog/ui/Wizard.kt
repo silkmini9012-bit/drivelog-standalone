@@ -14,7 +14,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -76,6 +75,8 @@ private data class WebTask(
     val autofillHost: String? = "developer.tesla.com",
     // true면 로그인된 GitHub 이름을 자동으로 감지한다 (사용자는 아이디를 몰라도 된다)
     val detectGithub: Boolean = false,
+    // true면 GitHub 로그인/가입 페이지에서 Google 버튼을 자동으로 눌러준다
+    val githubGoogleLogin: Boolean = false,
     // true면 페이지에 나온 테슬라 코드 두 개를 앱이 자동으로 읽는다 (복사 불필요)
     val scrapeCodes: Boolean = false
 )
@@ -95,18 +96,6 @@ private fun Explain(text: String) {
 private fun SecondaryButton(text: String, onClick: () -> Unit) {
     TextButton(onClick = onClick, modifier = Modifier.fillMaxWidth().height(56.dp)) {
         Text(text, fontSize = 18.sp)
-    }
-}
-
-/** 큰 버튼 다음으로 중요한 선택지 (예: 비밀번호를 모르겠어요). */
-@Composable
-private fun MediumButton(text: String, onClick: () -> Unit) {
-    OutlinedButton(
-        onClick = onClick,
-        shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
-        modifier = Modifier.fillMaxWidth().height(64.dp)
-    ) {
-        Text(text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -181,6 +170,7 @@ fun WizardScreen(onDone: () -> Unit) {
             url = task.url,
             autofillJs = task.autofill,
             autofillHostContains = task.autofillHost,
+            githubGoogleLogin = task.githubGoogleLogin,
             pollJs = if (task.scrapeCodes) teslaCodesScrapeJs() else null,
             onPollResult = if (task.scrapeCodes) { raw ->
                 // evaluateJavascript 결과는 JSON 문자열을 감싼 형태라 한 번 풀어준다
@@ -304,20 +294,21 @@ fun WizardScreen(onDone: () -> Unit) {
                     }
                     SecondaryButton("로그인으로 자동으로 찾기") { manualInput = false }
                 } else {
-                    Explain("GitHub은 구글 로그인이 없어요.\n이메일과 비밀번호로 로그인해요.\n로그인만 하면 이름은 자동으로 알아내요.")
+                    Explain("버튼을 누르면 GitHub 페이지가 열려요.\n구글 계정으로 로그인하면 돼요.\n로그인만 하면 이름은 자동으로 알아내요.")
                     Spacer(Modifier.height(16.dp))
                     PrimaryButton(
                         if (returnedFrom == screen) "👉 다시 열기" else "👉 GitHub 열기"
                     ) {
                         webTask = WebTask(
                             "GitHub 로그인하기",
-                            "이메일과 비밀번호로 로그인하세요. 구글 로그인은 없어요.",
+                            "구글 계정으로 로그인하세요.",
                             "https://github.com/login",
-                            detectGithub = true
+                            detectGithub = true,
+                            githubGoogleLogin = true
                         )
                     }
                     Spacer(Modifier.height(12.dp))
-                    MediumButton("비밀번호를 모르겠어요") {
+                    SecondaryButton("비밀번호를 모르겠어요") {
                         webTask = WebTask(
                             "비밀번호 새로 만들기",
                             "이메일을 적고 보내면 메일이 와요. 메일 속 링크를 눌러 새 비밀번호를 만드세요.",
@@ -328,9 +319,10 @@ fun WizardScreen(onDone: () -> Unit) {
                     SecondaryButton("GitHub 계정이 없어요") {
                         webTask = WebTask(
                             "GitHub 가입하기",
-                            "이메일과 비밀번호로 가입하세요. 구글 가입은 없어요.",
+                            "구글 계정으로 가입하세요.",
                             "https://github.com/signup",
-                            detectGithub = true
+                            detectGithub = true,
+                            githubGoogleLogin = true
                         )
                     }
                     SecondaryButton("이름을 직접 적을게요") { manualInput = true }
