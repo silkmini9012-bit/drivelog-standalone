@@ -3,6 +3,8 @@ package com.mini.drivelog.ui
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.SystemClock
+import android.view.MotionEvent
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
@@ -32,8 +34,10 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -91,6 +95,9 @@ fun WebGuideScreen(
     // 자동 확인이 막혀도 사용자가 직접 넘어갈 수 있는 큰 버튼.
     // null이 아니면 안내 바 아래에 항상 표시한다.
     onManualDone: (() -> Unit)? = null,
+    // 수동 완료 버튼을 눌렀지만 검증에서 아직 안 된 것으로 나오면 보여줄 안내.
+    // 검증 없이 다음 단계로 넘어가지 않기 위한 것이다.
+    manualDoneMessage: String = "",
     // 자동 동작이 끝나면 호출된다. 위저드는 웹 화면을 닫고 다음 단계로 넘어간다.
     onAutoDone: (() -> Unit)? = null,
     onClose: () -> Unit
@@ -166,6 +173,16 @@ fun WebGuideScreen(
                 )
             }
         }
+        if (manualDoneMessage.isNotEmpty()) {
+            Text(
+                manualDoneMessage,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.error,
+                textAlign = androidx.compose.ui.text.style.TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)
+            )
+        }
         if (loading) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
 
         val webView = remember {
@@ -233,6 +250,77 @@ fun WebGuideScreen(
         DisposableEffect(Unit) {
             onDispose { webView.destroy() }
         }
+
+        // ---- 네이티브 터치 주입 ----
+        // 실기기에서 JS 합성 클릭(MouseEvent + .click())이 GitHub React에
+        // 먹히지 않아 버튼이 강조만 되고 눌리지 않았다. 그래서 JS는 대상
+        // 버튼의 위치(rect + 뷰포트 크기)만 알려주고, 실제 누름은 Kotlin이
+        // 진짜 MotionEvent(ACTION_DOWN/UP)로 주입한다.
+        // 좌표 변환: CSS px -> WebView px 비율은
+        //   scaleX = webView.width / window.innerWidth
+        //   scaleY = webView.height / window.innerHeight
+        // 이다. useWideViewPort/loadWithOverviewMode에서도 innerWidth가
+        // 레이아웃 뷰포트(CSS px)라 이 비율이 그대로 맞는다.
+        val touchScope = rememberCoroutineScope()
+        val lastTouchAt = remember { mutableMapOf<String, Long>() }
+
+        // JS 로케이터 결과(JSON 문자열)를 파싱한다.
+        // evaluateJavascript 결과는 JSON으로 한 번 감싸져 오므로 풀어준다.
+        fun parseTouchTarget(result: String?): JSONObject? {
+            val raw = result?.trim().orEmpty()
+            if (raw.isEmpty() || raw == "null") return null
+            return runCatching {
+                val inner = org.json.JSONTokener(raw).nextValue()
+                when (inner) {
+                    is String -> JSONObject(inner)
+                    is JSONObject -> inner
+                    else -> null
+                }
+            }.getOrNull()
+        }
+
+        // 대상 버튼 중심에 진짜 터치를 주입한다. 같은 대상은 3초 간격으로만
+        // 다시 누른다(폴링이 1초 주기라 과하게 누르지 않기 위함).
+        // 터치 뒤에는 JS .click()을 백업으로 한 번 더 보낸다. 단, 브랜치
+        // 버튼처럼 다시 누르면 닫히는 토글은 backupClick=false로 막는다.
+        fun dispatchTouch(key: String, target: JSONObject?, backupClick: Boolean = true) {
+            if (target == null) return
+            val iw = target.optDouble("iw", 0.0)
+            val ih = target.optDouble("ih", 0.0)
+            val w = target.optDouble("width", 0.0)
+            val h = target.optDouble("height", 0.0)
+            if (iw <= 0 || ih <= 0 || w <= 0 || h <= 0) return
+            if (webView.width <= 0 || webView.height <= 0) return
+            val now = SystemClock.uptimeMillis()
+            if (now - (lastTouchAt[key] ?: 0L) < 3000L) return
+            lastTouchAt[key] = now
+            val scaleX = webView.width / iw
+            val scaleY = webView.height / ih
+            val x = ((target.optDouble("left") + w / 2) * scaleX)
+                .toFloat().coerceIn(1f, webView.width - 1f)
+            val y = ((target.optDouble("top") + h / 2) * scaleY)
+                .toFloat().coerceIn(1f, webView.height - 1f)
+            val downTime = SystemClock.uptimeMillis()
+            val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, x, y, 0)
+            webView.dispatchTouchEvent(down)
+            down.recycle()
+            touchScope.launch {
+                delay(90)
+                val up = MotionEvent.obtain(
+                    downTime, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, x, y, 0
+                )
+                webView.dispatchTouchEvent(up)
+                up.recycle()
+                if (backupClick) {
+                    delay(300)
+                    webView.evaluateJavascript(
+                        "(function(){var el=window.__dlTouchTarget;" +
+                            "if(el&&document.contains(el))el.click();})()",
+                        null
+                    )
+                }
+            }
+        }
         // 로그인 후 대시보드로 이동하는 등 페이지 로드 완료를 놓쳐도
         // 1.5초마다 다시 확인해서 이름을 찾아낸다.
         if (onGithubUsername != null) {
@@ -274,11 +362,12 @@ fun WebGuideScreen(
                         page.contains("github.com/signup")
                     if (!isGithubAuthPage) continue
                     webView.evaluateJavascript(GITHUB_GOOGLE_LOGIN_JS) { result ->
-                        val status = result?.trim()?.trim('"').orEmpty()
-                        when (status) {
-                            "clicked", "found" -> {
+                        val target = parseTouchTarget(result)
+                        when (target?.optString("status").orEmpty()) {
+                            "found" -> {
                                 notFoundCount = 0
                                 guideText = "구글 계정만 골라주세요"
+                                dispatchTouch("google", target)
                             }
                             "notfound" -> {
                                 notFoundCount++
@@ -314,10 +403,10 @@ fun WebGuideScreen(
                                 editorSinceMs = it
                             }
                             if (!manualCommitGuideShown &&
-                                System.currentTimeMillis() - since >= 25_000L
+                                System.currentTimeMillis() - since >= 10_000L
                             ) {
                                 manualCommitGuideShown = true
-                                guideText = "초록색 Commit changes 버튼을 눌러주세요"
+                                guideText = "초록색 Commit changes 버튼을 직접 눌러주세요"
                             }
                         }
                         // 기존 파일 내용을 바꿔야 하면 먼저 편집기 내용을 교체한다.
@@ -336,12 +425,15 @@ fun WebGuideScreen(
                             }
                         } else {
                             webView.evaluateJavascript(GITHUB_COMMIT_JS) { result ->
-                                val status = result?.trim()?.trim('"').orEmpty()
+                                val target = parseTouchTarget(result)
+                                val status = target?.optString("status").orEmpty()
                                 if (status == "clicked" || status == "dialog") {
                                     commitClicked = true
                                     if (!manualCommitGuideShown) {
                                         guideText = "자동으로 올리고 있어요…"
                                     }
+                                    // JS 클릭이 안 먹혀서 진짜 터치를 주입한다
+                                    dispatchTouch("commit-$status", target)
                                 }
                             }
                         }
@@ -371,32 +463,51 @@ fun WebGuideScreen(
                         fireAutoDone()
                     } else if (page.contains("github.com/new")) {
                         webView.evaluateJavascript(githubCreateRepoJs(githubAutoCreateRepo)) { result ->
-                            val status = result?.trim()?.trim('"').orEmpty()
-                            when (status) {
+                            val target = parseTouchTarget(result)
+                            when (target?.optString("status").orEmpty()) {
                                 "exists" -> fireAutoDone()
-                                "clicked" ->
+                                "clicked" -> {
                                     guideText = "자동으로 만들고 있어요…"
+                                    dispatchTouch("create-repo", target)
+                                }
                             }
                         }
                     }
                 }
             }
         }
-        // GitHub Pages 켜기: Save 자동 클릭(autofillJs)이 끝나면 자동으로 닫는다.
+        // GitHub Pages 켜기: 브랜치 버튼/옵션/Save를 찾아 진짜 터치로 누른다.
+        // 이미 켜져 있으면(done) 두 번 연속 확인한 뒤 자동으로 닫는다.
         if (githubPagesAuto) {
             LaunchedEffect(Unit) {
                 var doneCount = 0
                 while (!autoDoneFired) {
-                    delay(1500)
+                    delay(1200)
                     if (!currentUrl.contains("settings/pages")) continue
-                    webView.evaluateJavascript(GITHUB_PAGES_DONE_JS) { result ->
-                        val status = result?.trim()?.trim('"').orEmpty()
-                        if (status == "done") {
-                            guideText = "다 켰어요…"
-                            // Save 클릭 직후 새로고침될 수 있어 두 번 확인하고 닫는다
-                            if (++doneCount >= 2) fireAutoDone()
-                        } else {
-                            doneCount = 0
+                    webView.evaluateJavascript(GITHUB_PAGES_TARGET_JS) { result ->
+                        val target = parseTouchTarget(result)
+                        when (target?.optString("status").orEmpty()) {
+                            "done" -> {
+                                guideText = "다 켰어요…"
+                                // Save 직후 새로고침될 수 있어 두 번 확인하고 닫는다
+                                if (++doneCount >= 2) fireAutoDone()
+                            }
+                            "branch" -> {
+                                doneCount = 0
+                                guideText = "자동으로 켜고 있어요…"
+                                // 브랜치 버튼은 토글이라 JS 백업 클릭을 보내면
+                                // 열린 목록이 다시 닫힌다. 터치만 보낸다.
+                                dispatchTouch("pages-branch", target, backupClick = false)
+                            }
+                            "option", "save" -> {
+                                doneCount = 0
+                                guideText = "자동으로 켜고 있어요…"
+                                dispatchTouch(
+                                    "pages-" + target?.optString("status"),
+                                    target
+                                )
+                            }
+                            else -> doneCount = 0
                         }
                     }
                 }
@@ -471,37 +582,42 @@ private val GITHUB_USERNAME_REGEX =
 
 /**
  * github.com/signup에서 Google 로그인 버튼을 찾아
- * 화면 가운데로 스크롤하고 굵게 강조한 뒤 0.8초 뒤 자동으로 누른다.
+ * 화면 가운데로 스크롤하고 굵게 강조한 뒤 위치를 알려준다.
  * 구글 계정으로 만든 계정은 비밀번호 로그인이 안 되고,
  * Google 버튼은 폼 아래쪽이라 모바일에서는 화면 밖에 숨어 있다.
- * 반환값: "clicked"(이미 눌렀음) / "found"(찾아서 누를 예정) / "notfound"
+ * 반환값: JSON {status:"found",left,top,width,height,iw,ih} / {status:"notfound"}
+ * 누름은 Kotlin이 rect 중심에 진짜 터치(MotionEvent)를 주입한다.
  */
 private const val GITHUB_GOOGLE_LOGIN_JS = """
 (function() {
-  if (window.__dlGoogleClicked) return 'clicked';
+
+  function targetOf(el, status, color) {
+    el.scrollIntoView({block: 'center'});
+    el.style.outline = '5px solid ' + (color || '#2EA043');
+    el.style.outlineOffset = '3px';
+    el.style.borderRadius = '10px';
+    window.__dlTouchTarget = el;
+    var r = el.getBoundingClientRect();
+    return JSON.stringify({
+      status: status, left: r.left, top: r.top,
+      width: r.width, height: r.height,
+      iw: window.innerWidth, ih: window.innerHeight
+    });
+  }
+  function plain(status) { return JSON.stringify({status: status}); }
+
   var els = document.querySelectorAll('a, button, [role="button"], input[type="submit"], input[type="button"]');
   for (var i = 0; i < els.length; i++) {
     var el = els[i];
     var t = ((el.innerText || '') + ' ' + (el.getAttribute('aria-label') || '') +
              ' ' + (el.value || '') + ' ' + (el.title || '')).toLowerCase();
     if (t.indexOf('google') < 0) continue;
-    // 화면에 보이는 것만 (숨은 요소 제외)
     var r = el.getBoundingClientRect();
     if (r.width === 0 && r.height === 0) continue;
-    el.scrollIntoView({block: 'center', behavior: 'smooth'});
-    el.style.outline = '5px solid #4285F4';
-    el.style.outlineOffset = '3px';
-    el.style.borderRadius = '10px';
-    if (!window.__dlGoogleScheduled) {
-      window.__dlGoogleScheduled = true;
-      setTimeout(function() {
-        window.__dlGoogleClicked = true;
-        el.click();
-      }, 800);
-    }
-    return 'found';
+    // 누르는 건 Kotlin이 진짜 터치로 한다. 여기서는 위치만 알려준다.
+    return targetOf(el, 'found', '#4285F4');
   }
-  return 'notfound';
+  return plain('notfound');
 })();
 """
 
@@ -629,29 +745,51 @@ fun teslaDevAutofillJs(domain: String): String {
 }
 
 /**
- * GitHub Pages 설정 페이지에서 main 브랜치를 고르고 Save까지 자동으로 누르는 JS.
+ * GitHub Pages 설정 페이지에서 다음에 눌러야 할 버튼의 위치를 알려준다.
  * 실제 구조(2026-12-17 로그인 브라우저로 확인):
- * - 이미 켜져 있으면 "Your site is live at" + 링크가 보인다 → 즉시 완료.
+ * - 이미 켜져 있으면 "Your site is live at" + 링크가 보인다 → done.
  * - 브랜치 선택기는 <select>가 아니라 button "main"/"None" (haspopup=dialog)이고,
  *   옆에 button "/ (root)"와 button "Save"(변경 없으면 disabled)가 있다.
  * - Custom domain 영역에도 "Save" 버튼이 또 있어서, 텍스트만으로 찾으면
  *   엉뚱한 Save를 누를 수 있다. 브랜치 버튼 뒤, "Custom domain" 글자 앞에
- *   있는 Save만 누른다.
- * - 브랜치 버튼이 "None"이면 눌러서 dialog "Select branch"의
- *   listbox 옵션 main을 고른 뒤 Save를 누른다.
- * 사용자는 Branch/Save가 뭔지 몰라도 된다. best-effort이며,
- * 실패하면 위저드의 안내 문구와 수동 완료 버튼이 폴백이다.
+ *   있는 Save만 고른다.
+ * - 브랜치 버튼이 "None"이면 branch, 목록이 열려 있으면 option(main),
+ *   main인데 Save가 활성화돼 있으면 save를 알려준다.
+ * 누름은 Kotlin이 진짜 터치로 한다(JS 합성 클릭이 실기기에서 안 먹혔다).
+ * 반환값: JSON {status:"done"|"branch"|"option"|"save"|"waiting", rect...}
  */
-fun githubPagesAutoJs(): String = """
+private const val GITHUB_PAGES_TARGET_JS = """
 (function() {
-  if (window.__dlPagesDone) return 'done';
+
+  function targetOf(el, status, color) {
+    el.scrollIntoView({block: 'center'});
+    el.style.outline = '5px solid ' + (color || '#2EA043');
+    el.style.outlineOffset = '3px';
+    el.style.borderRadius = '10px';
+    window.__dlTouchTarget = el;
+    var r = el.getBoundingClientRect();
+    return JSON.stringify({
+      status: status, left: r.left, top: r.top,
+      width: r.width, height: r.height,
+      iw: window.innerWidth, ih: window.innerHeight
+    });
+  }
+  function plain(status) { return JSON.stringify({status: status}); }
+
   function visible(el) {
     if (!el) return false;
     var r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0;
   }
-  function pageText() {
-    return document.body ? document.body.innerText : '';
+  var text = document.body ? document.body.innerText : '';
+  if (text.indexOf('Your site is live') >= 0) return plain('done');
+  // 브랜치 목록이 열려 있으면 옵션 main이 먼저다
+  var items = document.querySelectorAll(
+    '[role=option], [role=menuitem], [role=listbox] button, [role=dialog] button, [role=dialog] li');
+  for (var k = 0; k < items.length; k++) {
+    if ((items[k].innerText || '').trim() === 'main' && visible(items[k])) {
+      return targetOf(items[k], 'option');
+    }
   }
   function branchButton() {
     var btns = document.querySelectorAll('button');
@@ -689,64 +827,17 @@ fun githubPagesAutoJs(): String = """
     }
     return null;
   }
-  function clickBranchSave() {
-    var save = branchSaveButton(branchButton());
-    if (save && !save.disabled) {
-      save.click();
-      window.__dlPagesDone = true;
-      return true;
-    }
-    return false;
+  var branchBtn = branchButton();
+  if (!branchBtn) return plain('waiting');
+  var bt = (branchBtn.innerText || '').trim();
+  if (bt === 'main') {
+    var save = branchSaveButton(branchBtn);
+    if (!save || save.disabled) return plain('done');
+    return targetOf(save, 'save');
   }
-  function tryOnce() {
-    if (window.__dlPagesDone) return true;
-    // 이미 켜진 상태면 더 할 게 없다
-    if (pageText().indexOf('Your site is live') >= 0) {
-      window.__dlPagesDone = true;
-      return true;
-    }
-    var branchBtn = branchButton();
-    if (!branchBtn) return false;
-    var bt = (branchBtn.innerText || '').trim();
-    if (bt === 'main') {
-      // 이미 main 선택됨. Save가 활성화돼 있으면 누르고,
-      // 비활성이면 이미 저장된 상태이므로 완료로 본다.
-      var save = branchSaveButton(branchBtn);
-      if (!save || save.disabled) {
-        window.__dlPagesDone = true;
-        return true;
-      }
-      setTimeout(clickBranchSave, 600);
-      return true;
-    }
-    // "None"이면 눌러서 옵션 main을 고른다
-    if (!window.__dlPagesBranchOpened) {
-      window.__dlPagesBranchOpened = true;
-      branchBtn.click();
-    }
-    setTimeout(function() {
-      var items = document.querySelectorAll(
-        '[role=option], [role=menuitem], [role=listbox] button, [role=dialog] button, [role=dialog] li');
-      for (var k = 0; k < items.length; k++) {
-        if ((items[k].innerText || '').trim() === 'main' && visible(items[k])) {
-          items[k].click();
-          setTimeout(clickBranchSave, 800);
-          return;
-        }
-      }
-      // 옵션을 못 찾았으면 다음 시도에서 다시 열 수 있게 풀어준다
-      window.__dlPagesBranchOpened = false;
-    }, 700);
-    return true;
-  }
-  var tries = 0;
-  var timer = setInterval(function() {
-    if (tryOnce() || ++tries >= 10) clearInterval(timer);
-  }, 1200);
-  tryOnce();
-  return window.__dlPagesDone ? 'done' : 'waiting';
+  return targetOf(branchBtn, 'branch');
 })();
-""".trimIndent()
+"""
 
 /**
  * 테슬라 개발자 페이지에 표시된 두 코드(Client ID/Secret)를 읽어오는 JS.
@@ -830,17 +921,32 @@ fun githubEditorSetJs(content: String): String {
 }
 
 /**
- * GitHub 파일 편집 페이지에서 Commit changes를 자동으로 누른다.
- * 1) 커밋 다이얼로그가 떠 있으면 그 안의 확인 버튼을 누른다.
- * 2) 아니면 편집 화면의 Commit changes 버튼을 누른다 (활성화된 경우만).
- * 한 번만 누르고 끝내지 않는다: 눌렀는데도 편집 페이지에 남아 있고
- * 버튼이 여전히 활성화돼 있으면 3초 뒤 다시 누른다.
- * React가 .click()만으로는 반응하지 않는 경우가 있어
- * mousedown/mouseup/click 전체 마우스 이벤트를 순서대로 보낸다.
- * 반환값: "dialog" / "clicked" / "disabled" / "notfound"
+ * GitHub 파일 편집 페이지에서 Commit changes 버튼의 위치를 알려준다.
+ * 1) 커밋 다이얼로그가 떠 있으면 그 안의 확인 버튼("Commit changes")이 대상.
+ * 2) 아니면 편집 화면의 버튼("Commit changes...")이 대상 (활성화된 경우만).
+ * JS 합성 클릭(MouseEvent + .click())은 실기기에서 React에 먹히지 않아
+ * 강조만 되고 눌리지 않았다. 누름은 Kotlin이 rect 중심에 진짜 터치
+ * (MotionEvent DOWN/UP)를 주입하고, JS .click()은 백업으로만 쓴다.
+ * 반환값: JSON {status:"dialog"|"clicked"|"disabled"|"notfound", rect...}
  */
 private const val GITHUB_COMMIT_JS = """
 (function() {
+
+  function targetOf(el, status, color) {
+    el.scrollIntoView({block: 'center'});
+    el.style.outline = '5px solid ' + (color || '#2EA043');
+    el.style.outlineOffset = '3px';
+    el.style.borderRadius = '10px';
+    window.__dlTouchTarget = el;
+    var r = el.getBoundingClientRect();
+    return JSON.stringify({
+      status: status, left: r.left, top: r.top,
+      width: r.width, height: r.height,
+      iw: window.innerWidth, ih: window.innerHeight
+    });
+  }
+  function plain(status) { return JSON.stringify({status: status}); }
+
   function visible(el) {
     var r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0;
@@ -857,88 +963,65 @@ private const val GITHUB_COMMIT_JS = """
     }
     return null;
   }
-  function realClick(el) {
-    var opts = {bubbles: true, cancelable: true, view: window};
-    el.dispatchEvent(new MouseEvent('mousedown', opts));
-    el.dispatchEvent(new MouseEvent('mouseup', opts));
-    el.dispatchEvent(new MouseEvent('click', opts));
-    el.click();
-  }
-  function press(btn, stampKey) {
-    btn.scrollIntoView({block: 'center', behavior: 'smooth'});
-    btn.style.outline = '5px solid #2EA043';
-    btn.style.outlineOffset = '3px';
-    var now = Date.now();
-    // 마지막으로 누른 지 3초가 안 됐으면 기다린다. 3초가 지났는데도
-    // 아직 이 페이지에 버튼이 활성화된 채 남아 있으면 다시 누른다.
-    if (window[stampKey] && now - window[stampKey] < 3000) return;
-    window[stampKey] = now;
-    setTimeout(function() {
-      if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return;
-      realClick(btn);
-    }, 800);
-  }
-  // 다이얼로그가 떠 있으면 그 안의 확인 버튼("Commit changes")만 누른다.
-  // 다이얼로그 뒤의 편집 화면 버튼("Commit changes...")을 잘못 누르지 않는다.
+  // 다이얼로그가 떠 있으면 그 안의 확인 버튼만 대상으로 한다.
+  // 다이얼로그 뒤의 편집 화면 버튼을 잘못 누르지 않는다.
   var dlgs = document.querySelectorAll('[role=dialog], dialog');
   for (var d = 0; d < dlgs.length; d++) {
     if (!visible(dlgs[d])) continue;
     var db = findCommit(dlgs[d], true);
-    if (db && !db.disabled) { press(db, '__dlDialogLastClick'); return 'dialog'; }
-    if (db) return 'disabled';
+    if (db && !db.disabled) return targetOf(db, 'dialog');
+    if (db) return plain('disabled');
   }
   var btn = findCommit(document, false);
-  if (!btn) return 'notfound';
-  if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return 'disabled';
-  press(btn, '__dlCommitLastClick');
-  return 'clicked';
+  if (!btn) return plain('notfound');
+  if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return plain('disabled');
+  return targetOf(btn, 'clicked');
 })();
 """
 
 /**
- * GitHub 저장소 만들기 페이지에서 Create repository를 자동으로 누른다.
- * 이름 칸이 기대한 이름(<사용자>.github.io)일 때만 누른다.
- * 반환값: "clicked" / "exists"(이미 있음) / "waiting"
+ * GitHub 저장소 만들기 페이지에서 Create repository 버튼 위치를 알려준다.
+ * 이름 칸이 기대한 이름(<사용자>.github.io)일 때만 대상으로 한다.
+ * 누름은 Kotlin이 진짜 터치로 한다.
+ * 반환값: JSON {status:"clicked"|"exists"|"waiting", rect...}
  */
 fun githubCreateRepoJs(expectedRepo: String): String {
   val expected = JSONObject.quote(expectedRepo)
   return """
   (function() {
+
+  function targetOf(el, status, color) {
+    el.scrollIntoView({block: 'center'});
+    el.style.outline = '5px solid ' + (color || '#2EA043');
+    el.style.outlineOffset = '3px';
+    el.style.borderRadius = '10px';
+    window.__dlTouchTarget = el;
+    var r = el.getBoundingClientRect();
+    return JSON.stringify({
+      status: status, left: r.left, top: r.top,
+      width: r.width, height: r.height,
+      iw: window.innerWidth, ih: window.innerHeight
+    });
+  }
+  function plain(status) { return JSON.stringify({status: status}); }
+
     var expected = $expected;
     var text = document.body ? document.body.innerText : '';
-    if (/already exists/i.test(text)) return 'exists';
+    if (/already exists/i.test(text)) return plain('exists');
     var input = document.querySelector(
       '#repository_name, input[name="repository[name]"], input[name*="name" i][type="text"]');
-    if (!input || input.value.trim() !== expected) return 'waiting';
+    if (!input || input.value.trim() !== expected) return plain('waiting');
     var btns = document.querySelectorAll('button, input[type=submit]');
     for (var i = 0; i < btns.length; i++) {
       var t = (btns[i].innerText || btns[i].value || '').trim();
       if (t !== 'Create repository') continue;
-      if (btns[i].disabled) return 'waiting';
-      btns[i].scrollIntoView({block: 'center', behavior: 'smooth'});
-      btns[i].style.outline = '5px solid #2EA043';
-      btns[i].style.outlineOffset = '3px';
-      if (!window.__dlCreateClicked) {
-        window.__dlCreateClicked = true;
-        var b = btns[i];
-        setTimeout(function() { b.click(); }, 800);
-      }
-      return 'clicked';
+      if (btns[i].disabled) return plain('waiting');
+      return targetOf(btns[i], 'clicked');
     }
-    return 'waiting';
+    return plain('waiting');
   })();
   """.trimIndent()
 }
-
-/** Pages Save 자동 클릭이 끝났는지 확인한다. */
-private const val GITHUB_PAGES_DONE_JS = """
-(function() {
-  if (window.__dlPagesDone) return 'done';
-  var text = document.body ? document.body.innerText : '';
-  if (text.indexOf('Your site is live') >= 0) return 'done';
-  return 'waiting';
-})();
-"""
 
 /**
  * 테슬라 개발자 등록 폼 제출 버튼을 자동으로 누른다.

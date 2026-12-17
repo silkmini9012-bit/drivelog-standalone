@@ -111,7 +111,9 @@ private data class WebTask(
     // 제한(403/429)에 걸리면 60초로 늘린다.
     val verifyIntervalMs: Long = 20_000L,
     // 기존 파일 내용을 이 값으로 교체해야 할 때 편집기에 주입할 내용
-    val editorContent: String? = null
+    val editorContent: String? = null,
+    // 수동 완료를 눌렀지만 검증에서 아직 안 됐을 때 보여줄 안내
+    val manualFailMessage: String = "아직 안 올라갔어요. 초록색 버튼을 눌러주세요"
 )
 
 @Composable
@@ -169,6 +171,10 @@ fun WizardScreen(onDone: () -> Unit) {
     // 저장소/파일 확인 결과도 단계별로 남긴다. 웹 화면을 닫고 돌아왔을 때
     // 내용이 다른 파일인지 다시 확인하기 전에도 올바른 편집 페이지를 열기 위함이다.
     val verifiedChecks = remember { mutableStateMapOf<Int, GithubApi.Check>() }
+    // 수동 완료 검증 실패 안내. 검증 없이 다음 단계로 넘어가지 않는다.
+    var manualDoneMessage by remember { mutableStateOf("") }
+    // 검증 진행 중 중복 실행 방지
+    var verifyingAdvance by remember { mutableStateOf(false) }
 
     fun markAutoOpenAttempted(step: Int) {
         autoOpenAttemptedSteps[step] = true
@@ -178,6 +184,43 @@ fun WizardScreen(onDone: () -> Unit) {
         screen = next.coerceIn(0, TOTAL_SCREENS - 1)
         Prefs.wizardStep = screen
         error = ""
+        manualDoneMessage = ""
+    }
+
+    // 완료 판정 히스테리시스: DONE이 연속 2회 확인돼야 완료로 본다.
+    // 한 번의 확인 결과로 단계를 오가면 7↔8단계처럼 진동한다.
+    suspend fun checkDoneTwice(check: suspend () -> GithubApi.Check): Boolean {
+        val first = runCatching { check() }.getOrDefault(GithubApi.Check.NOT_DONE)
+        if (first != GithubApi.Check.DONE) return false
+        delay(2000)
+        val second = runCatching { check() }.getOrDefault(GithubApi.Check.NOT_DONE)
+        return second == GithubApi.Check.DONE
+    }
+
+    // 검증이 통과할 때만 다음 단계로 간다. 안 됐으면 머물면서 안내한다.
+    // 수동 "다 했어요" 버튼이 검증을 건너뛰어 파일 없이 다음 단계로
+    // 넘어가고, 다음 단계에서 다시 돌아오는 진동의 원인이었다.
+    fun advanceIfVerified(
+        check: suspend () -> GithubApi.Check,
+        next: Int,
+        failMessage: String
+    ) {
+        if (verifyingAdvance) return
+        verifyingAdvance = true
+        manualDoneMessage = "확인하고 있어요…"
+        scope.launch {
+            try {
+                if (checkDoneTwice(check)) {
+                    webTask = null
+                    returnedFrom = -1
+                    go(next)
+                } else {
+                    manualDoneMessage = failMessage
+                }
+            } finally {
+                verifyingAdvance = false
+            }
+        }
     }
 
     val username = remember { mutableStateOf(Prefs.domain.removeSuffix(".github.io")) }
@@ -188,6 +231,26 @@ fun WizardScreen(onDone: () -> Unit) {
     fun fileUrl(filename: String, content: String): String =
         "https://github.com/$user/$repo/new/main" +
             "?filename=${Uri.encode(filename)}&value=${Uri.encode(content)}"
+
+    // 단계별 완료 확인 (3=저장소, 4~6=파일). 진입 가드와 검증 진행에 공용.
+    fun stepCheck(step: Int): (suspend () -> GithubApi.Check)? = when (step) {
+        3 -> ({ GithubApi.repoCheck(user) })
+        4 -> ({ GithubApi.fileExistsCheck(user, ".nojekyll") })
+        5 -> ({
+            GithubApi.fileContentCheck(
+                user, ".well-known/appspecific/com.tesla.3p.public-key.pem"
+            ) { body ->
+                KeyManager.normalizePem(body) ==
+                    KeyManager.normalizePem(Prefs.publicKeyPem)
+            }
+        })
+        6 -> ({
+            GithubApi.fileContentCheck(user, "auth/callback.html") { body ->
+                body.contains("drivelog://auth-callback")
+            }
+        })
+        else -> null
+    }
 
     // 테슬라 로그인 결과 받기 (10번 화면).
     // 콜백이 10번 화면 전에 도착해도 버리지 않고 기다렸다가 처리한다.
@@ -229,6 +292,49 @@ fun WizardScreen(onDone: () -> Unit) {
         autoOpenAttemptedSteps.keys.retainAll(setOf(screen))
         if (screen in 3..7 && username.value.isBlank()) {
             go(2)
+            return@LaunchedEffect
+        }
+        // 진입 가드: 앞 단계(저장소/파일)가 실제로 안 끝났으면 첫 미완료
+        // 단계로 회귀한다. 파일이 없는데 주소 켜기(7) 확인만 영원히
+        // 돌거나, 수동 진행과 회귀가 맞물려 단계가 진동하는 것을 막는다.
+        // 회귀 판정도 히스테리시스: 미완료가 연속 2회 확인될 때만 회귀하고
+        // (이전에 DONE으로 확인된 단계는 3회), 제한/일시 오류로는 회귀하지
+        // 않는다. 회귀한 단계에서는 완료 검증(DONE 2회)을 통과해야만
+        // 다음으로 가므로 진동하지 않는다.
+        if (screen in 4..8 && username.value.isNotBlank()) {
+            val enteredScreen = screen
+            for (step in 3 until enteredScreen.coerceAtMost(7)) {
+                val check = stepCheck(step) ?: continue
+                val needed = if (verifiedChecks[step] == GithubApi.Check.DONE) 3 else 2
+                var incompleteStreak = 0
+                while (incompleteStreak < needed) {
+                    val result = runCatching { check() }
+                        .getOrDefault(GithubApi.Check.NOT_DONE)
+                    if (screen != enteredScreen) return@LaunchedEffect
+                    when (result) {
+                        GithubApi.Check.DONE -> {
+                            verifiedChecks[step] = result
+                            incompleteStreak = needed + 1 // 완료: 다음 앞 단계로
+                        }
+                        GithubApi.Check.RATE_LIMITED -> {
+                            // 제한으로는 회귀하지 않는다
+                            incompleteStreak = needed + 1
+                        }
+                        else -> {
+                            incompleteStreak++
+                            if (incompleteStreak < needed) delay(2000)
+                        }
+                    }
+                }
+                if (incompleteStreak == needed) {
+                    // 미완료 확정: 웹 화면을 닫고 그 단계에 머문다
+                    webTask = null
+                    returnedFrom = -1
+                    verifiedChecks[step] = GithubApi.Check.NOT_DONE
+                    go(step)
+                    return@LaunchedEffect
+                }
+            }
         }
     }
 
@@ -251,15 +357,22 @@ fun WizardScreen(onDone: () -> Unit) {
         val verifyNext = task.verifyNext
         if (verifyCheck != null && verifyNext != null) {
             LaunchedEffect(task) {
+                var doneStreak = 0
                 while (true) {
                     val result = runCatching { verifyCheck() }
                         .getOrDefault(GithubApi.Check.NOT_DONE)
                     if (result == GithubApi.Check.DONE) {
-                        webTask = null
-                        returnedFrom = -1
-                        go(verifyNext)
-                        break
+                        // 히스테리시스: DONE 연속 2회 확인 후에만 진행한다
+                        if (++doneStreak >= 2) {
+                            webTask = null
+                            returnedFrom = -1
+                            go(verifyNext)
+                            break
+                        }
+                        delay(2000)
+                        continue
                     }
+                    doneStreak = 0
                     delay(
                         if (result == GithubApi.Check.RATE_LIMITED) 60_000L
                         else task.verifyIntervalMs
@@ -280,22 +393,32 @@ fun WizardScreen(onDone: () -> Unit) {
             githubPagesAuto = task.pagesAuto,
             teslaAutoSubmit = task.teslaAutoSubmit,
             githubEditorContent = task.editorContent,
-            // 자동 확인이 막혀도 직접 넘어갈 수 있는 큰 버튼을 항상 보여준다
-            onManualDone = if (verifyNext != null) {
+            // 수동 완료 버튼은 항상 보여주되, 검증(DONE 2회)을 통과해야만
+            // 넘어간다. 안 됐으면 머물면서 초록 버튼을 누르라고 안내한다.
+            onManualDone = if (verifyCheck != null && verifyNext != null) {
                 {
-                    webTask = null
-                    returnedFrom = -1
-                    go(verifyNext)
+                    advanceIfVerified(verifyCheck, verifyNext, task.manualFailMessage)
                 }
             } else null,
+            manualDoneMessage = manualDoneMessage,
             onAutoDone = {
-                webTask = null
-                returnedFrom = -1
                 if (task.pagesAuto) {
                     // 주소 켜기 완료: 돌아와서 확인까지 자동으로 시작
+                    webTask = null
                     returnedFrom = screen
                     pagesCheckTrigger++
+                } else if (verifyCheck != null && task.autoNext != null) {
+                    // 클릭/이동 감지만으로 넘어가지 않는다. 실제 상태가
+                    // DONE 2회로 확인돼야 진행하고, 아니면 이 화면에 머물며
+                    // 위 검증 루프가 계속 확인한다 (단계 진동 방지).
+                    advanceIfVerified(
+                        verifyCheck,
+                        task.autoNext,
+                        "아직 확인이 안 됐어요. 잠시 기다려 주세요"
+                    )
                 } else if (task.autoNext != null) {
+                    webTask = null
+                    returnedFrom = -1
                     go(task.autoNext)
                 }
             },
@@ -329,6 +452,7 @@ fun WizardScreen(onDone: () -> Unit) {
             onClose = {
                 returnedFrom = screen
                 webTask = null
+                manualDoneMessage = ""
             }
         )
         return
@@ -342,7 +466,9 @@ fun WizardScreen(onDone: () -> Unit) {
         openLabel: String = "👉 여기를 누르세요",
         task: WebTask,
         next: Int,
-        autoOpenOnEntry: Boolean = false
+        autoOpenOnEntry: Boolean = false,
+        // 주면 수동 완료도 검증을 통과해야만 넘어간다 (저장소/파일 단계)
+        verifyCheck: (suspend () -> GithubApi.Check)? = null
     ) {
         val shouldAutoOpen = autoOpenOnEntry &&
             returnedFrom != screen &&
@@ -362,7 +488,16 @@ fun WizardScreen(onDone: () -> Unit) {
                 markAutoOpenAttempted(screen)
                 webTask = task
             }
-            SecondaryButton("✅ 다 했어요, 다음으로") { go(next) }
+            SecondaryButton("✅ 다 했어요, 다음으로") {
+                if (verifyCheck != null) {
+                    advanceIfVerified(verifyCheck, next, task.manualFailMessage)
+                } else {
+                    go(next)
+                }
+            }
+            if (manualDoneMessage.isNotEmpty()) {
+                Explain(manualDoneMessage)
+            }
         } else {
             if (shouldAutoOpen) {
                 Explain("자동으로 열고 있어요…")
@@ -405,6 +540,7 @@ fun WizardScreen(onDone: () -> Unit) {
         var checkFresh by remember(checkKey) { mutableStateOf(false) }
         var checkSlow by remember(checkKey) { mutableStateOf(false) }
         LaunchedEffect(checkKey) {
+            var doneStreak = 0
             while (true) {
                 val result = runCatching { check() }
                     .getOrDefault(GithubApi.Check.NOT_DONE)
@@ -412,10 +548,17 @@ fun WizardScreen(onDone: () -> Unit) {
                 verifiedChecks[step] = result
                 checkFresh = true
                 if (result == GithubApi.Check.DONE) {
-                    delay(1000)
-                    go(next)
-                    break
+                    // 히스테리시스: DONE 연속 2회 확인 후에만 진행한다.
+                    // 한 번의 결과로 오가면 단계가 진동한다.
+                    if (++doneStreak >= 2) {
+                        delay(500)
+                        go(next)
+                        break
+                    }
+                    delay(2000)
+                    continue
                 }
+                doneStreak = 0
                 delay(
                     if (result == GithubApi.Check.RATE_LIMITED) 60_000L else intervalMs
                 )
@@ -451,7 +594,7 @@ fun WizardScreen(onDone: () -> Unit) {
                 if (lastCheck == GithubApi.Check.MISMATCH) {
                     Explain("내용이 달라서 다시 올려야 해요.")
                 }
-                OpenThenDone(task = task, next = next)
+                OpenThenDone(task = task, next = next, verifyCheck = check)
             }
             lastCheck == null && !checkSlow -> {
                 Spacer(Modifier.height(8.dp))
@@ -464,24 +607,30 @@ fun WizardScreen(onDone: () -> Unit) {
                 } else {
                     Explain("자동으로 열고 있어요…")
                 }
-                OpenThenDone(task = task, next = next)
+                OpenThenDone(task = task, next = next, verifyCheck = check)
             }
             lastCheck == GithubApi.Check.RATE_LIMITED -> {
                 Explain("확인이 잠깐 막혔어요.\n아래 버튼을 눌러주세요.")
-                OpenThenDone(task = task, next = next)
+                OpenThenDone(task = task, next = next, verifyCheck = check)
             }
             else -> {
                 // 확인이 오래 걸리거나 이미 자동 열기를 시도한 경우에도
                 // 기다리라는 말만 보여주지 않고 누를 버튼을 바로 보여준다.
                 Explain("아래 버튼을 눌러주세요.")
-                OpenThenDone(task = task, next = next)
+                OpenThenDone(task = task, next = next, verifyCheck = check)
             }
         }
-        // 자동 확인이 막혀도 직접 넘어갈 수 있게 항상 보여준다
+        // 수동 완료 버튼은 항상 보여주되 검증(DONE 2회)을 통과해야만
+        // 넘어간다. 안 됐으면 이 단계에 머물면서 안내한다.
         // (웹 화면을 다녀온 뒤에는 OpenThenDone이 같은 버튼을 보여주므로 중복 방지)
         if (returnedFrom != step) {
             Spacer(Modifier.height(12.dp))
-            PrimaryButton("✅ 다 했어요, 다음으로") { go(next) }
+            PrimaryButton("✅ 다 했어요, 다음으로") {
+                advanceIfVerified(check, next, task.manualFailMessage)
+            }
+            if (manualDoneMessage.isNotEmpty()) {
+                Explain(manualDoneMessage)
+            }
         }
     }
 
@@ -688,7 +837,8 @@ fun WizardScreen(onDone: () -> Unit) {
                         autoNext = 4,
                         verifyCheck = { GithubApi.repoCheck(user) },
                         verifyNext = 4,
-                        verifyIntervalMs = 30_000L
+                        verifyIntervalMs = 30_000L,
+                        manualFailMessage = "아직 안 만들어졌어요. 초록색 버튼을 눌러주세요"
                     ),
                     next = 4,
                     intervalMs = 30_000L
@@ -778,8 +928,7 @@ fun WizardScreen(onDone: () -> Unit) {
                     "주소 켜기",
                     "자동으로 켜고 있어요…",
                     "https://github.com/$user/$repo/settings/pages",
-                    autofill = githubPagesAutoJs(),
-                    autofillHost = "github.com",
+                    // 브랜치/Save 누름은 WebGuide가 위치를 찾아 진짜 터치로 한다
                     pagesAuto = true
                 )
                 fun openPages() {
@@ -805,18 +954,23 @@ fun WizardScreen(onDone: () -> Unit) {
                         return@LaunchedEffect
                     }
                     pagesPrechecking = true
-                    val live = withTimeoutOrNull(3000) {
-                        runCatching {
-                            val fetched = TeslaApi.fetchText(
-                                "https://${Prefs.domain}/.well-known/appspecific/com.tesla.3p.public-key.pem"
-                            )
-                            val callbackPage = TeslaApi.fetchText(
-                                "https://${Prefs.domain}/auth/callback.html"
-                            )
-                            KeyManager.normalizePem(fetched) ==
-                                KeyManager.normalizePem(Prefs.publicKeyPem) &&
-                                callbackPage.contains("drivelog://auth-callback")
-                        }.getOrDefault(false)
+                    // 히스테리시스: 살아 있음이 연속 2회 확인돼야 넘어간다
+                    suspend fun pagesLiveOnce(): Boolean = runCatching {
+                        val fetched = TeslaApi.fetchText(
+                            "https://${Prefs.domain}/.well-known/appspecific/com.tesla.3p.public-key.pem"
+                        )
+                        val callbackPage = TeslaApi.fetchText(
+                            "https://${Prefs.domain}/auth/callback.html"
+                        )
+                        KeyManager.normalizePem(fetched) ==
+                            KeyManager.normalizePem(Prefs.publicKeyPem) &&
+                            callbackPage.contains("drivelog://auth-callback")
+                    }.getOrDefault(false)
+                    val live = withTimeoutOrNull(6000) {
+                        pagesLiveOnce() && run {
+                            delay(1500)
+                            pagesLiveOnce()
+                        }
                     } == true
                     pagesPrechecking = false
                     if (live) {
@@ -866,26 +1020,34 @@ fun WizardScreen(onDone: () -> Unit) {
                 }
                 LaunchedEffect(checking) {
                     if (!checking) return@LaunchedEffect
-                    // Pages 반영이 늦을 수 있어 약 1분간 자동으로 다시 확인한다
+                    // Pages 반영이 늦을 수 있어 약 1분간 자동으로 다시 확인한다.
+                    // 히스테리시스: 성공이 연속 2회 확인돼야 넘어간다.
                     var ok = false
-                    for (attempt in 1..6) {
-                        try {
+                    var okStreak = 0
+                    for (attempt in 1..8) {
+                        val attemptOk = try {
                             val fetched = TeslaApi.fetchText(
                                 "https://${Prefs.domain}/.well-known/appspecific/com.tesla.3p.public-key.pem"
                             )
                             val callbackPage = TeslaApi.fetchText(
                                 "https://${Prefs.domain}/auth/callback.html"
                             )
-                            if (KeyManager.normalizePem(fetched) == KeyManager.normalizePem(Prefs.publicKeyPem) &&
+                            KeyManager.normalizePem(fetched) == KeyManager.normalizePem(Prefs.publicKeyPem) &&
                                 callbackPage.contains("drivelog://auth-callback")
-                            ) {
+                        } catch (e: Exception) {
+                            // 아직 반영 안 됐거나 연결 문제. 잠시 후 다시 확인한다.
+                            false
+                        }
+                        if (attemptOk) {
+                            if (++okStreak >= 2) {
                                 ok = true
                                 break
                             }
-                        } catch (e: Exception) {
-                            // 아직 반영 안 됐거나 연결 문제. 잠시 후 다시 확인한다.
+                            delay(2000)
+                        } else {
+                            okStreak = 0
+                            if (attempt < 8) delay(10_000)
                         }
-                        if (attempt < 6) delay(10_000)
                     }
                     checking = false
                     if (ok) {
