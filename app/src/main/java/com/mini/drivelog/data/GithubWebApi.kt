@@ -10,6 +10,7 @@ import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
@@ -132,6 +133,32 @@ object GithubWebApi {
         return path == "/login" || path == "/signup" || path.startsWith("/login/")
     }
 
+    /**
+     * 실패 진단용 응답 요약. 스크린샷으로 원인을 볼 수 있게 상태 코드와
+     * 본문 앞부분을 남기되, 토큰/쿠키 같은 비밀 값은 절대 보여주지 않는다.
+     */
+    private fun snippet(body: String): String {
+        var text = body
+        // CSRF/인증 토큰 값 제거 (meta, input, JSON 형태 모두)
+        text = text.replace(
+            Regex("""(?i)(csrf-token["'][^>]*content=["'])[^"']+"""), "$1<hidden>"
+        )
+        text = text.replace(
+            Regex("""(?i)(authenticity_token["'][^>]*value=["'])[^"']+"""), "$1<hidden>"
+        )
+        text = text.replace(
+            Regex("""(?i)("(?:csrf|authenticity_token|token|session|cookie)"\s*:\s*")[^"]+"""),
+            "$1<hidden>"
+        )
+        // 긴 hex/base64 덩어리(토큰·세션으로 보이는 값) 제거
+        text = text.replace(Regex("""[0-9a-fA-F]{32,}"""), "<hidden>")
+        text = text.replace(Regex("""[A-Za-z0-9+/=_-]{40,}"""), "<hidden>")
+        return text.replace(Regex("""\s+"""), " ").trim().take(200)
+    }
+
+    private fun failure(page: Page): Result =
+        Result(false, "${page.code} ${snippet(page.body)}".trim())
+
     // ------------------------------------------------------------------
     // CSRF 토큰 파싱
     // ------------------------------------------------------------------
@@ -206,7 +233,7 @@ object GithubWebApi {
                     page.code == 422 &&
                         GithubApi.repoCheck(username) == GithubApi.Check.DONE ->
                         Result(true, "already-exists")
-                    else -> Result(false, "http-${page.code}")
+                    else -> failure(page)
                 }
             }.getOrElse { Result(false, "error-${it.javaClass.simpleName}") }
         }
@@ -242,15 +269,23 @@ object GithubWebApi {
                     "quick_pull" to ""
                 )
             )
+            val locationPath = page.location?.let {
+                runCatching { Uri.parse(absolute(it)).path.orEmpty() }.getOrDefault("")
+            }.orEmpty()
             when {
                 isLoginRedirect(page.location) ->
                     Result(false, "login-required")
-                page.code in 301..308 ->
-                    Result(true, "created")
+                // 생성 성공 시 파일 페이지(/blob/)나 저장소 첫 화면으로 튕긴다
+                page.code in 301..308 &&
+                    (locationPath.contains("/blob/") ||
+                        locationPath.contains("/tree/") ||
+                        locationPath == "/$username/$repo" ||
+                        locationPath == "/$username/$repo/") ->
+                    Result(true, "${page.code} created")
                 // 이미 있는 파일이면 422. 내용 교체(update)로 이어서 시도한다.
                 page.code == 422 ->
                     updateFileInternal(context, username, path, content)
-                else -> Result(false, "http-${page.code}")
+                else -> failure(page)
             }
         }.getOrElse { Result(false, "error-${it.javaClass.simpleName}") }
     }
@@ -277,6 +312,35 @@ object GithubWebApi {
         Regex("""[?&]sha=([0-9a-f]{40})""")
     )
 
+    /**
+     * 현재 파일 sha를 인증 없는 GitHub API로 가져온다.
+     * 편집 페이지 HTML 파싱보다 확실하다 (React 페이지라 sha가 HTML에
+     * 없을 수 있다). 실패하면 null을 돌려 HTML 파싱 폴백을 쓰게 한다.
+     */
+    // API 제한(시간당 60회)에 걸려도 마지막으로 본 sha로 시도할 수 있게 남긴다.
+    private val shaCache = mutableMapOf<String, String>()
+
+    private fun fetchFileShaViaApi(username: String, path: String): String? {
+        val repo = "$username.github.io"
+        val url = "https://api.github.com/repos/${Uri.encode(username)}/" +
+            "${Uri.encode(repo)}/contents/${encodePath(path)}?ref=main"
+        val request = Request.Builder()
+            .url(url)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "DriveLog-standalone")
+            .build()
+        val fetched = runCatching {
+            client.newCall(request).execute().use { response ->
+                if (response.code != 200) return@use null
+                val sha = JSONObject(response.body?.string().orEmpty())
+                    .optString("sha").trim()
+                sha.takeIf { it.matches(Regex("[0-9a-f]{40}")) }
+            }
+        }.getOrNull()
+        if (fetched != null) shaCache["$username/$path"] = fetched
+        return fetched ?: shaCache["$username/$path"]
+    }
+
     private fun updateFileInternal(
         context: Context,
         username: String,
@@ -285,33 +349,48 @@ object GithubWebApi {
     ): Result {
         val repo = "$username.github.io"
         val editUrl = "$BASE/$username/$repo/edit/main/${encodePath(path)}"
-        val page = get(context, editUrl)
-        if (page.code != 200) return Result(false, "edit-http-${page.code}")
-        val csrf = parseCsrf(page.body) ?: return Result(false, "csrf-missing")
-        val sha = SHA_PATTERNS.firstNotNullOfOrNull { pattern ->
-            pattern.find(page.body)?.groupValues?.get(1)
-        } ?: return Result(false, "sha-missing")
-        val result = postForm(
-            context = context,
-            url = "$BASE/$username/$repo/update/main/${encodePath(path)}",
-            referer = editUrl,
-            csrf = csrf,
-            fields = listOf(
-                "authenticity_token" to csrf,
-                "filename" to path,
-                "value" to content,
-                "message" to "Update ${path.substringAfterLast('/')}",
-                "description" to "",
-                "sha" to sha,
-                "commit_choice" to "direct",
-                "target_branch" to "main",
-                "quick_pull" to ""
+        var lastFailure = Result(false, "update-not-tried")
+        // 422면 CSRF와 sha가 낡았을 수 있어 둘 다 새로 받아 한 번 더 시도한다.
+        repeat(2) { attempt ->
+            val page = get(context, editUrl)
+            if (page.code != 200) {
+                return Result(false, "${page.code} edit ${snippet(page.body)}".trim())
+            }
+            val csrf = parseCsrf(page.body)
+                ?: return Result(false, "csrf-missing")
+            // sha는 API를 우선하고, 안 되면 편집 페이지 HTML에서 찾는다.
+            val sha = fetchFileShaViaApi(username, path)
+                ?: SHA_PATTERNS.firstNotNullOfOrNull { pattern ->
+                    pattern.find(page.body)?.groupValues?.get(1)
+                }
+                ?: return Result(false, "sha-missing")
+            val result = postForm(
+                context = context,
+                url = "$BASE/$username/$repo/update/main/${encodePath(path)}",
+                referer = editUrl,
+                csrf = csrf,
+                fields = listOf(
+                    "authenticity_token" to csrf,
+                    "filename" to path,
+                    "value" to content,
+                    "message" to "Update ${path.substringAfterLast('/')}",
+                    "description" to "",
+                    "sha" to sha,
+                    "commit_choice" to "direct",
+                    "target_branch" to "main",
+                    "quick_pull" to ""
+                )
             )
-        )
-        return when {
-            isLoginRedirect(result.location) -> Result(false, "login-required")
-            result.code in 301..308 -> Result(true, "updated")
-            else -> Result(false, "http-${result.code}")
+            when {
+                isLoginRedirect(result.location) ->
+                    return Result(false, "login-required")
+                result.code in 301..308 ->
+                    return Result(true, "${result.code} updated")
+                result.code == 422 && attempt == 0 ->
+                    lastFailure = failure(result) // 새로 받아 재시도
+                else -> return failure(result)
+            }
         }
+        return lastFailure
     }
 }

@@ -172,6 +172,9 @@ fun WizardScreen(onDone: () -> Unit) {
     // 저장소/파일 확인 결과도 단계별로 남긴다. 웹 화면을 닫고 돌아왔을 때
     // 내용이 다른 파일인지 다시 확인하기 전에도 올바른 편집 페이지를 열기 위함이다.
     val verifiedChecks = remember { mutableStateMapOf<Int, GithubApi.Check>() }
+    // 직접 POST 결과(상태 코드+요약). 웹 화면을 다녀와도 스크린샷으로
+    // 실패 원인을 볼 수 있게 단계별로 남긴다. 토큰/쿠키는 안 들어간다.
+    val webActionDetails = remember { mutableStateMapOf<Int, String>() }
     // 수동 완료 검증 실패 안내. 검증 없이 다음 단계로 넘어가지 않는다.
     var manualDoneMessage by remember { mutableStateOf("") }
     // 검증 진행 중 중복 실행 방지
@@ -539,7 +542,7 @@ fun WizardScreen(onDone: () -> Unit) {
         intervalMs: Long = 20_000L,
         // 웹 화면 없이 직접 POST로 처리하는 동작. 현재 확인 결과를 받아
         // 성공 여부를 돌려준다. null이면 기존 웹 화면 흐름만 쓴다.
-        webAction: (suspend (GithubApi.Check) -> Boolean)? = null
+        webAction: (suspend (GithubApi.Check) -> GithubWebApi.Result)? = null
     ) {
         val step = screen
         var lastCheck by remember(checkKey) {
@@ -587,29 +590,66 @@ fun WizardScreen(onDone: () -> Unit) {
             if (verifiedChecks[step] == null) checkSlow = true
         }
         // 웹 화면을 열기 전에 로그인 쿠키로 직접 POST를 먼저 시도한다.
-        // 단계 진입당 한 번만. 성공하면 위 확인 루프가 실제 반영을
-        // 검증한 뒤에만 다음 단계로 간다. 실패하면 웹 화면 폴백.
-        LaunchedEffect(checkKey, lastCheck, checkFresh) {
+        // 성공하면 위 확인 루프가 실제 반영을 검증한 뒤에만 다음 단계로 간다.
+        // 내용이 다른 파일(MISMATCH)은 교체가 될 때까지 30초마다 다시 시도한다
+        // (웹 편집 화면은 자동 커밋이 안 돼서 폴백으로는 못 고친다).
+        // 파일이 없는 경우(NOT_DONE) 실패하면 기존처럼 웹 화면 폴백을 연다.
+        LaunchedEffect(checkKey, checkFresh) {
             if (webAction == null || !checkFresh) return@LaunchedEffect
-            if (webActionState != "idle") return@LaunchedEffect
-            val current = lastCheck
-            if (current != GithubApi.Check.NOT_DONE &&
-                current != GithubApi.Check.MISMATCH
-            ) return@LaunchedEffect
-            if (returnedFrom == step) return@LaunchedEffect
-            webActionState = "running"
-            val ok = runCatching { webAction(current) }.getOrDefault(false)
-            webActionState = if (ok) "succeeded" else "failed"
-        }
-        // POST는 성공했는데 90초가 지나도 반영 확인이 안 되면
-        // 웹 화면 폴백으로 넘긴다 (영원히 기다리지 않기 위함).
-        LaunchedEffect(checkKey, webActionState) {
-            if (webActionState != "succeeded") return@LaunchedEffect
-            delay(90_000)
-            if (webActionState == "succeeded" &&
-                verifiedChecks[step] != GithubApi.Check.DONE
-            ) {
-                webActionState = "failed"
+            var succeededAtMs = 0L
+            while (true) {
+                val current = lastCheck
+                if (current != GithubApi.Check.NOT_DONE &&
+                    current != GithubApi.Check.MISMATCH
+                ) {
+                    delay(2000)
+                    continue
+                }
+                // 웹 화면을 수동으로 닫고 돌아온 경우: 없는 파일은 다시
+                // 자동으로 처리하지 않지만, 내용 교체는 계속 시도한다.
+                if (returnedFrom == step &&
+                    current != GithubApi.Check.MISMATCH
+                ) {
+                    delay(2000)
+                    continue
+                }
+                if (webActionState == "succeeded") {
+                    // POST는 성공했는데 90초가 지나도 반영 확인이 안 되면
+                    // 내용 교체는 다시 시도하고, 그 외에는 웹 화면 폴백으로 넘긴다.
+                    if (System.currentTimeMillis() - succeededAtMs > 90_000 &&
+                        verifiedChecks[step] != GithubApi.Check.DONE
+                    ) {
+                        if (current == GithubApi.Check.MISMATCH) {
+                            webActionState = "idle"
+                        } else {
+                            webActionState = "failed"
+                            break
+                        }
+                    } else {
+                        delay(3000)
+                        continue
+                    }
+                }
+                webActionState = "running"
+                val result = runCatching { webAction(current) }
+                    .getOrElse {
+                        GithubWebApi.Result(
+                            false, "error-${it.javaClass.simpleName}"
+                        )
+                    }
+                webActionDetails[step] = result.detail
+                if (result.success) {
+                    webActionState = "succeeded"
+                    succeededAtMs = System.currentTimeMillis()
+                } else if (current == GithubApi.Check.MISMATCH) {
+                    // 교체 실패: 화면에 머물면서 30초 뒤 다시 시도한다
+                    webActionState = "failed"
+                    delay(30_000)
+                    webActionState = "idle"
+                } else {
+                    webActionState = "failed"
+                    break
+                }
             }
         }
         val task = if (lastCheck == GithubApi.Check.MISMATCH && editTask != null) {
@@ -621,6 +661,9 @@ fun WizardScreen(onDone: () -> Unit) {
         val shouldAutoOpen = checkFresh &&
             (lastCheck == GithubApi.Check.NOT_DONE ||
                 lastCheck == GithubApi.Check.MISMATCH) &&
+            // 내용 교체는 직접 POST 재시도가 본체라 웹 편집 화면을
+            // 자동으로 열지 않는다 (열면 재시도 루프가 죽는다).
+            !(lastCheck == GithubApi.Check.MISMATCH && webAction != null) &&
             (webAction == null || webActionState == "failed") &&
             returnedFrom != step &&
             autoOpenAttemptedSteps[step] != true
@@ -638,7 +681,7 @@ fun WizardScreen(onDone: () -> Unit) {
             lastCheck == GithubApi.Check.DONE -> Explain(alreadyDoneText)
             returnedFrom == step -> {
                 if (lastCheck == GithubApi.Check.MISMATCH) {
-                    Explain("내용이 달라서 다시 올려야 해요.")
+                    Explain("다른 내용이 올라가 있어요. 앱이 바꾸고 있어요…")
                 }
                 OpenThenDone(task = task, next = next, verifyCheck = check)
             }
@@ -651,11 +694,20 @@ fun WizardScreen(onDone: () -> Unit) {
                 // 웹 화면 없이 앱이 직접 처리 중. 반영 확인까지 여기서 기다린다.
                 Spacer(Modifier.height(8.dp))
                 CircularProgressIndicator(modifier = Modifier.size(48.dp))
-                Explain("자동으로 하고 있어요…")
+                if (lastCheck == GithubApi.Check.MISMATCH) {
+                    Explain("다른 내용이 올라가 있어요. 앱이 바꾸고 있어요…")
+                } else {
+                    Explain("자동으로 하고 있어요…")
+                }
+            }
+            lastCheck == GithubApi.Check.MISMATCH && webAction != null -> {
+                // 교체 재시도 대기 중. 수동으로 편집 화면을 열 수도 있다.
+                Explain("다른 내용이 올라가 있어요. 앱이 바꾸고 있어요…")
+                OpenThenDone(task = task, next = next, verifyCheck = check)
             }
             shouldAutoOpen -> {
                 if (lastCheck == GithubApi.Check.MISMATCH) {
-                    Explain("내용이 달라서 다시 올려요.\n자동으로 열고 있어요…")
+                    Explain("다른 내용이 올라가 있어요. 앱이 바꾸고 있어요…")
                 } else {
                     Explain("자동으로 열고 있어요…")
                 }
@@ -671,6 +723,17 @@ fun WizardScreen(onDone: () -> Unit) {
                 Explain("아래 버튼을 눌러주세요.")
                 OpenThenDone(task = task, next = next, verifyCheck = check)
             }
+        }
+        // 직접 POST 결과 한 줄. 실패 원인을 스크린샷으로 볼 수 있게 한다.
+        val webDetail = webActionDetails[step].orEmpty()
+        if (webDetail.isNotEmpty() && lastCheck != GithubApi.Check.DONE) {
+            Spacer(Modifier.height(8.dp))
+            Text(
+                "올리기 결과: $webDetail",
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
         }
         // 수동 완료 버튼은 항상 보여주되 검증(DONE 2회)을 통과해야만
         // 넘어간다. 안 됐으면 이 단계에 머물면서 안내한다.
@@ -895,7 +958,7 @@ fun WizardScreen(onDone: () -> Unit) {
                     next = 4,
                     intervalMs = 30_000L,
                     // 웹 화면 없이 로그인 쿠키로 저장소를 직접 만든다
-                    webAction = { GithubWebApi.createRepo(context, user).success }
+                    webAction = { GithubWebApi.createRepo(context, user) }
                 )
             }
 
@@ -967,9 +1030,9 @@ fun WizardScreen(onDone: () -> Unit) {
                     // 내용이 다르면 교체(update), 없으면 생성(create).
                     webAction = { current ->
                         if (current == GithubApi.Check.MISMATCH) {
-                            GithubWebApi.updateFile(context, user, filename, content).success
+                            GithubWebApi.updateFile(context, user, filename, content)
                         } else {
-                            GithubWebApi.createFile(context, user, filename, content).success
+                            GithubWebApi.createFile(context, user, filename, content)
                         }
                     }
                 )
