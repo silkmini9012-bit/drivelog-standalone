@@ -682,10 +682,10 @@ fun WebGuideScreen(
                             "dash-save" -> "⑤ 주소는 앱이 넣어뒀어요.\n노란 테두리 '저장'을 누르세요\n(칸 옆에 '추가'가 있으면 그것부터)" to true
                             "dash-eye" -> "⑥ 점(•••) 오른쪽의\n노란 테두리 눈 모양을 누르세요" to true
                             "dash-ready" -> "끝났어요! 아무것도 누르지 마세요.\n앱이 코드를 읽고 넘어가요…" to false
-                            "edit-origin-paste" -> "① '허용되는 출처 URL' 노란 칸을 꾹 누르고\n'붙여넣기'를 누르세요 ('+'는 누르지 마세요)" to true
+                            "edit-origin-paste" -> "① '허용되는 출처 URL' 노란 칸을 한 번 누르고,\n다시 꾹 눌러 '붙여넣기'를 누르세요 ('+'는 누르지 마세요)" to true
                             "edit-origin-remove", "edit-redirect-remove", "edit-return-remove" ->
                                 "늘어난 빈 칸을 지워야 해요.\n그 칸 오른쪽의 노란 테두리 '×'를 누르세요\n('+'는 누르지 마세요)" to true
-                            "edit-redirect-paste" -> "② '허용되는 리디렉션 URI' 노란 칸을 꾹 누르고\n'붙여넣기'를 누르세요 ('+'는 누르지 마세요)" to true
+                            "edit-redirect-paste" -> "② '허용되는 리디렉션 URI' 노란 칸을 한 번 누르고,\n다시 꾹 눌러 '붙여넣기'를 누르세요 ('+'는 누르지 마세요)" to true
                             "edit-submit" -> "③ 맨 아래 노란 테두리\n'${obj?.optString("label").orEmpty()}' 버튼을 누르세요" to true
                             "edit-wait" -> "잠시만요… 화면을 읽고 있어요" to false
                             "none" -> {
@@ -1638,7 +1638,10 @@ fun teslaDashJs(appName: String, domain: String): String = """
       }
       return null;
     }
-    function isPlus(btn) { return btn && /^\+$/.test(own(btn)); }
+    function isRemove(btn) {
+      var t = own(btn) + ' ' + (btn.getAttribute('aria-label') || '').toLowerCase();
+      return /^[×xX✕✖]$/.test(own(btn)) || /remove|delete|삭제|제거/.test(t);
+    }
     var groups = [
       {key: 'origin', want: origin, inputs: group(lOrigin, lRedirect)},
       {key: 'redirect', want: redirect, inputs: group(lRedirect, lReturn)},
@@ -1653,11 +1656,11 @@ fun teslaDashJs(appName: String, domain: String): String = """
         return target('edit-' + gr.key + '-paste', empty);
       }
       // 실수로 늘어난 빈 칸은 오른쪽 '×'로 지운다 (빈 칸이 남으면 저장이 안 될 수 있다)
-      for (var j = 0; j < gr.inputs.length; j++) {
+      for (var j = 1; j < gr.inputs.length; j++) {
         var inp = gr.inputs[j];
         if ((inp.value || '').trim()) continue;
         var rb = rowButton(inp);
-        if (rb && !isPlus(rb)) return target('edit-' + gr.key + '-remove', rb);
+        if (rb && isRemove(rb)) return target('edit-' + gr.key + '-remove', rb);
       }
     }
     // 둘 다 들어갔으면 맨 아래 버튼 (글자는 화면에서 그대로 읽는다)
