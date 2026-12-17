@@ -573,17 +573,17 @@ fun WebGuideScreen(
                     // 자동완성은 페이지 로드 때 한 번만 주입하면 SPA 폼이
                     // 늦게 그려지는 경우를 놓친다. 채워질 때까지 같은 주기로
                     // 계속 다시 주입한다 (로그인 후 폼이 나타나는 경우 포함).
-                    if (!autofillDone && autofillJs != null &&
+                    if (autofillJs != null &&
                         currentUrl.contains(autofillHostContains ?: "developer.tesla.com")
                     ) {
                         webView.evaluateJavascript(autofillJs) { result ->
                             val status = result?.trim()?.trim('"').orEmpty()
                             if (status == "filled") {
-                                autofillDone = true
+                                formSeenCycles = 0
                             } else if (formSeenCycles >= 14) {
                                 // 약 20초 넘게 안 채워지면 복사 폴백을 안내한다.
                                 // 그래도 자동완성 재시도는 계속한다.
-                                guideText = "안 채워지면 닫고 복사 버튼을 쓰세요"
+                                guideText = "빈 칸만 직접 적고 '다음'을 눌러주세요"
                             }
                         }
                     }
@@ -592,7 +592,7 @@ fun WebGuideScreen(
                         guideText = when (status) {
                             "login" -> "테슬라 계정으로 로그인해 주세요"
                             "empty" -> "빈 칸만 적어주세요"
-                            "submitted" -> "제출했어요…"
+                            "submitted" -> "다음 화면으로 넘어가요…"
                             else -> guideText
                         }
                     }
@@ -673,12 +673,38 @@ private const val GITHUB_GOOGLE_LOGIN_JS = """
  * 비밀번호 필드는 절대 건드리지 않는다.
  */
 fun teslaDevAutofillJs(domain: String): String {
-    val appName = JSONObject.quote("DriveLog 단독")
-    val description = JSONObject.quote("개인 차량 주행/충전 기록을 본인 기기에만 저장하는 개인용 로거")
+    // 앱 이름은 영문/숫자만 받는다("올바른 앱 이름을 입력하세요"). 이름이 이미 있으면
+    // 거절되므로 GitHub 이름을 붙여 사람마다 다르게 만든다.
+    val suffix = domain.substringBefore('.').replace(Regex("[^A-Za-z0-9]"), "").take(20)
+    val appName = JSONObject.quote(if (suffix.isEmpty()) "DriveLog Personal" else "DriveLog $suffix")
+    val description = JSONObject.quote("Personal trip and charging log for my own Tesla, stored only on my phone.")
+    val purpose = JSONObject.quote(
+        "Personal, non-commercial use. I read my own vehicle's location, speed, odometer and " +
+            "battery level to keep a private driving and charging log on my own phone. " +
+            "No data is shared with anyone else."
+    )
     val origin = JSONObject.quote("https://$domain")
     val redirect = JSONObject.quote("https://$domain/auth/callback.html")
     return """
     (function() {
+      function visible(el) {
+        var r = el.getBoundingClientRect();
+        return r.width > 0 && r.height > 0;
+      }
+      // 칸 위에 따로 적힌 글자(라벨이 for로 연결 안 된 경우)까지 읽는다
+      function nearText(el) {
+        var n = el;
+        for (var d = 0; d < 4 && n; d++) {
+          var sib = n.previousElementSibling;
+          while (sib) {
+            var t = (sib.innerText || '').trim();
+            if (t) return t;
+            sib = sib.previousElementSibling;
+          }
+          n = n.parentElement;
+        }
+        return '';
+      }
       function labelText(el) {
         var t = '';
         if (el.id) {
@@ -688,7 +714,7 @@ fun teslaDevAutofillJs(domain: String): String {
         var p = el.closest('label');
         if (p) t += p.innerText + ' ';
         t += (el.placeholder || '') + ' ' + (el.name || '') + ' ' +
-             (el.getAttribute('aria-label') || '') + ' ' + (el.id || '');
+             (el.getAttribute('aria-label') || '') + ' ' + (el.id || '') + ' ' + nearText(el);
         return t.toLowerCase();
       }
       function setValue(el, value) {
@@ -700,38 +726,43 @@ fun teslaDevAutofillJs(domain: String): String {
         setter.call(el, value);
         el.dispatchEvent(new Event('input', {bubbles: true}));
         el.dispatchEvent(new Event('change', {bubbles: true}));
+        el.dispatchEvent(new Event('blur', {bubbles: true}));
         return true;
       }
-      function fill(keywords, value) {
-        var fields = document.querySelectorAll('input:not([type=password]):not([type=checkbox]):not([type=radio]), textarea');
+      function textFields() {
+        var all = document.querySelectorAll('input:not([type=password]):not([type=checkbox]):not([type=radio]):not([type=hidden]), textarea');
+        var out = [];
+        for (var i = 0; i < all.length; i++) if (visible(all[i])) out.push(all[i]);
+        return out;
+      }
+      var used = [];
+      // 칸마다 한 번만 쓴다. 앞 규칙이 차지한 칸은 다음 규칙이 건너뛴다.
+      function fill(keywords, value, onlyEmpty) {
+        var fields = textFields();
         for (var i = 0; i < fields.length; i++) {
+          if (used.indexOf(fields[i]) >= 0) continue;
+          if (onlyEmpty && fields[i].value) continue;
           var t = labelText(fields[i]);
           for (var k = 0; k < keywords.length; k++) {
             if (t.indexOf(keywords[k]) >= 0) {
+              used.push(fields[i]);
               setValue(fields[i], value);
-              return fields[i].value === value;
+              return true;
             }
           }
         }
         return false;
       }
-      function checkScope(scope) {
-        var boxes = document.querySelectorAll('input[type=checkbox]');
+      function check(keywordSets) {
+        var boxes = document.querySelectorAll('input[type=checkbox], input[type=radio]');
         for (var i = 0; i < boxes.length; i++) {
           var t = labelText(boxes[i]).replace(/[\s_-]/g, '');
-          if (t.indexOf(scope.replace(/_/g, '')) >= 0 && !boxes[i].checked) {
-            boxes[i].click();
-          }
-        }
-      }
-      function fillEmpty(keywords, value) {
-        // 이미 값이 있는 칸(로그인 이메일 등)은 건드리지 않는다
-        var fields = document.querySelectorAll('input:not([type=password]):not([type=checkbox]):not([type=radio]), textarea');
-        for (var i = 0; i < fields.length; i++) {
-          if (fields[i].value) continue;
-          var t = labelText(fields[i]);
-          for (var k = 0; k < keywords.length; k++) {
-            if (t.indexOf(keywords[k]) >= 0) { setValue(fields[i], value); return; }
+          for (var k = 0; k < keywordSets.length; k++) {
+            var ok = keywordSets[k].every(function(w) { return t.indexOf(w) >= 0; });
+            if (ok) {
+              if (!boxes[i].checked) boxes[i].click();
+              break;
+            }
           }
         }
       }
@@ -743,7 +774,7 @@ fun teslaDevAutofillJs(domain: String): String {
           var opts = selects[i].options;
           for (var j = 0; j < opts.length; j++) {
             var ot = (opts[j].text + ' ' + opts[j].value).toLowerCase();
-            if (ot.indexOf('korea') >= 0 || ot.indexOf('한국') >= 0) {
+            if (ot.indexOf('korea') >= 0 || ot.indexOf('한국') >= 0 || ot === 'kr') {
               if (selects[i].value !== opts[j].value) {
                 selects[i].value = opts[j].value;
                 selects[i].dispatchEvent(new Event('change', {bubbles: true}));
@@ -754,36 +785,32 @@ fun teslaDevAutofillJs(domain: String): String {
         }
       }
       function run() {
-        // 구체적인 칸부터 채우고, 일반적인 'name' 칸은 맨 마지막에 빈 칸만 채운다
-        var originOk = fill(['allowed origin', 'origin'], $origin);
-        var redirectOk = fill(['redirect'], $redirect);
-        fill(['app name', 'application name', '앱 이름'], $appName);
-        fill(['description', 'purpose', '설명'], $description);
-        fillEmpty(['company', 'organization', 'business name', '회사'], 'DriveLog');
-        fillEmpty(['website', 'homepage', 'domain', '웹사이트'], $origin);
-        fillEmpty(['name', '이름'], $appName);
+        used = [];
+        // 1페이지: 애플리케이션 세부 정보
+        fill(['purpose', 'usage', '사용 목적', '목적'], $purpose);
+        fill(['app name', 'application name', '앱 이름', '애플리케이션 이름'], $appName);
+        fill(['description', '설명'], $description);
+        // 3페이지: API 및 범위 (OAuth 설정)
+        fill(['allowed origin', 'origin', '출처', '오리진'], $origin);
+        fill(['redirect', '리디렉션', '리다이렉트', '리디렉트'], $redirect);
+        // 2페이지: 고객 세부 정보 (빈 칸만)
+        fill(['company', 'organization', 'business name', '회사', '기업', '조직'], 'DriveLog', true);
+        fill(['website', 'homepage', 'domain', '웹사이트', '홈페이지'], $origin, true);
         pickCountry();
-        checkScope('vehicle_device_data');
-        checkScope('vehicle_location');
-        checkScope('offline_access');
-        checkScope('openid');
-        // 핵심 두 칸이 채워졌으면 자동완성 완료로 본다
-        return originOk && redirectOk;
+        // OAuth 방식: 인증 코드 + 머신 간
+        check([['machine'], ['머신'], ['기기간'], ['m2m'], ['authorizationcode'], ['인증코드']]);
+        // 범위
+        check([['vehicledevicedata'], ['vehicleinformation'], ['차량정보'],
+               ['vehiclelocation'], ['차량위치'],
+               ['offlineaccess'], ['openid'], ['프로필']]);
+        // 보이는 텍스트 칸이 모두 찼으면 이 페이지는 끝
+        var fields = textFields();
+        for (var i = 0; i < fields.length; i++) {
+          if (!fields[i].value || !fields[i].value.trim()) return false;
+        }
+        return fields.length > 0;
       }
-      var doneNow = run();
-      // SPA라 폼이 늦게 그려지는 경우를 위해 몇 번 더 시도.
-      // 앱이 1.5초마다 다시 주입하므로 타이머가 겹쳐 쌓이지 않게 막는다.
-      if (!window.__dlAutofillTimer) {
-        var tries = 0;
-        window.__dlAutofillTimer = setInterval(function() {
-          run();
-          if (++tries >= 6) {
-            clearInterval(window.__dlAutofillTimer);
-            window.__dlAutofillTimer = null;
-          }
-        }, 1200);
-      }
-      return doneNow ? 'filled' : 'waiting';
+      return run() ? 'filled' : 'waiting';
     })();
     """.trimIndent()
 }
@@ -1145,7 +1172,6 @@ fun githubCreateRepoJs(expectedRepo: String): String {
  */
 private const val TESLA_SUBMIT_JS = """
 (function() {
-  if (window.__dlTeslaSubmitted) return 'submitted';
   function visible(el) {
     var r = el.getBoundingClientRect();
     return r.width > 0 && r.height > 0;
@@ -1158,8 +1184,8 @@ private const val TESLA_SUBMIT_JS = """
       /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/.test(text)) {
     return 'waiting';
   }
-  var keywords = ['submit', 'create app', 'create application', 'register',
-                  '제출', '등록하기', '앱 만들기'];
+  var keywords = ['submit', 'create app', 'create application', 'register', 'next', 'continue',
+                  '제출', '등록하기', '앱 만들기', '다음', '계속', '생성'];
   var btn = null;
   var btns = document.querySelectorAll('button, input[type=submit]');
   for (var i = 0; i < btns.length; i++) {
@@ -1186,19 +1212,21 @@ private const val TESLA_SUBMIT_JS = """
     }
   }
   if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return 'empty';
+  // 서식이 여러 페이지라 페이지마다 한 번씩 누른다 (같은 페이지는 두 번 누르지 않는다)
+  var sig = location.pathname + '|' + (btn.innerText || '').trim() + '|' +
+    Array.prototype.map.call(document.querySelectorAll('input, textarea, select'), function(e) {
+      return visible(e) ? (e.name || e.id || e.type) : '';
+    }).join(',');
+  if (window.__dlTeslaPressedSig === sig) return 'submitted';
+  if (window.__dlTeslaSig !== sig) { window.__dlTeslaSig = sig; window.__dlTeslaReadyCount = 0; }
   // 자동완성 재시도(최대 약 7초)가 끝나도록 준비 상태를 몇 번 확인한 뒤 누른다
   window.__dlTeslaReadyCount = (window.__dlTeslaReadyCount || 0) + 1;
   if (window.__dlTeslaReadyCount < 3) return 'waiting';
   btn.scrollIntoView({block: 'center', behavior: 'smooth'});
   btn.style.outline = '5px solid #2EA043';
   btn.style.outlineOffset = '3px';
-  if (!window.__dlTeslaSubmitScheduled) {
-    window.__dlTeslaSubmitScheduled = true;
-    setTimeout(function() {
-      window.__dlTeslaSubmitted = true;
-      btn.click();
-    }, 800);
-  }
+  window.__dlTeslaPressedSig = sig;
+  setTimeout(function() { btn.click(); }, 800);
   return 'submitted';
 })();
 """
