@@ -1,10 +1,2 @@
-e: file:///home/runner/work/drivelog-standalone/drivelog-standalone/app/src/main/java/com/mini/drivelog/ui/Wizard.kt:370:48 Syntax error: Expecting '"'.
-e: file:///home/runner/work/drivelog-standalone/drivelog-standalone/app/src/main/java/com/mini/drivelog/ui/Wizard.kt:370:48 Syntax error: Incorrect template entry: .
-e: file:///home/runner/work/drivelog-standalone/drivelog-standalone/app/src/main/java/com/mini/drivelog/ui/Wizard.kt:371:1 Unresolved reference '아래'.
-e: file:///home/runner/work/drivelog-standalone/drivelog-standalone/app/src/main/java/com/mini/drivelog/ui/Wizard.kt:371:4 Unresolved reference '버튼을'.
-e: file:///home/runner/work/drivelog-standalone/drivelog-standalone/app/src/main/java/com/mini/drivelog/ui/Wizard.kt:371:12 Unresolved reference '앱이'.
-e: file:///home/runner/work/drivelog-standalone/drivelog-standalone/app/src/main/java/com/mini/drivelog/ui/Wizard.kt:371:20 Unresolved reference '고쳐요'.
-e: file:///home/runner/work/drivelog-standalone/drivelog-standalone/app/src/main/java/com/mini/drivelog/ui/Wizard.kt:371:24 The expression cannot be a selector (cannot occur after a dot).
-e: file:///home/runner/work/drivelog-standalone/drivelog-standalone/app/src/main/java/com/mini/drivelog/ui/Wizard.kt:371:26 Syntax error: Expecting '"'.
-e: file:///home/runner/work/drivelog-standalone/drivelog-standalone/app/src/main/java/com/mini/drivelog/ui/Wizard.kt:371:26 Syntax error: Expecting ')'.
-e: file:///home/runner/work/drivelog-standalone/drivelog-standalone/app/src/main/java/com/mini/drivelog/ui/Wizard.kt:371:26 Syntax error: Incorrect template entry: .
+e: file:///home/runner/work/drivelog-standalone/drivelog-standalone/app/src/main/java/com/mini/drivelog/data/GithubJsApi.kt:245:60 Unresolved reference 'maskForDiagnostic'.
+e: file:///home/runner/work/drivelog-standalone/drivelog-standalone/app/src/main/java/com/mini/drivelog/data/GithubJsApi.kt:267:26 Unresolved reference 'maskForDiagnostic'.
