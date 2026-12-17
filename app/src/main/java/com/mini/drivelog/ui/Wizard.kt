@@ -25,6 +25,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -47,6 +48,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.mini.drivelog.data.GithubApi
+import com.mini.drivelog.data.GithubJsApi
 import com.mini.drivelog.data.GithubWebApi
 import com.mini.drivelog.data.KeyManager
 import com.mini.drivelog.data.Prefs
@@ -521,11 +523,12 @@ fun WizardScreen(onDone: () -> Unit) {
      * 파일은 존재가 아니라 내용까지 비교한다 (재설치 시 옛 공개키 파일이 남아
      * 있으면 존재 확인만으로는 영원히 막히기 때문이다).
      * - 이미 맞으면 열지 않고 "이미 올라가 있어요 ✅" 후 자동 진행
-     * - 없거나 내용이 다르면 로그인 쿠키로 웹 폼 POST를 직접 보내
-     *   웹 화면 없이 조용히 처리한다 (GithubWebApi)
-     * - 직접 POST가 실패할 때만 기존 웹 화면을 자동으로 연다 (폴백)
+     * - 없거나 내용이 다르면 페이지 내부 JS fetch로 웹 폼 POST를 보내
+     *   웹 화면 없이 조용히 처리한다 (GithubJsApi, 실패 시 GithubWebApi)
+     * - 자동 처리가 실패할 때만 크롬(Custom Tab) 폴백 안내를 보여준다.
+     *   인앱 WebView에서는 GitHub Commit 버튼이 눌리지 않지만 크롬에서는 된다.
      * - 내용이 다르면(MISMATCH) update POST, 없으면 create POST
-     * - 수동으로 닫고 돌아오면 자동으로 다시 열지 않고 큰 버튼을 보여준다
+     * - 크롬에서 돌아오면(ON_RESUME) 자동으로 다시 확인해 진행한다
      * - 앱을 껐다 켜서 중간 단계로 돌아와도 끝난 단계는 건너뜀
      * 확인 간격은 파일(raw) 20초/저장소(api) 30초, 제한 시 60초.
      * POST 성공 직후에는 반영 확인을 3초 간격으로 빠르게 한다.
@@ -540,9 +543,12 @@ fun WizardScreen(onDone: () -> Unit) {
         editTask: WebTask? = null,
         next: Int,
         intervalMs: Long = 20_000L,
-        // 웹 화면 없이 직접 POST로 처리하는 동작. 현재 확인 결과를 받아
-        // 성공 여부를 돌려준다. null이면 기존 웹 화면 흐름만 쓴다.
-        webAction: (suspend (GithubApi.Check) -> GithubWebApi.Result)? = null
+        // 웹 화면 없이 자동으로 처리하는 동작. 현재 확인 결과를 받아
+        // 성공 여부를 돌려준다. null이면 크롬 폴백 안내만 쓴다.
+        webAction: (suspend (GithubApi.Check) -> GithubWebApi.Result)? = null,
+        // 크롬 폴백 안내 문구 (열기 전에 큰 글씨로 보여준다)
+        chromeGuideText: String =
+            "크롬이 열려요.\n초록색 Commit changes 버튼을\n두 번 눌러주세요"
     ) {
         val step = screen
         var lastCheck by remember(checkKey) {
@@ -552,9 +558,35 @@ fun WizardScreen(onDone: () -> Unit) {
         // 결과일 때만 자동 동작을 시작한다.
         var checkFresh by remember(checkKey) { mutableStateOf(false) }
         var checkSlow by remember(checkKey) { mutableStateOf(false) }
-        // 직접 POST 상태: idle → running → succeeded/failed.
-        // failed일 때만 웹 화면 폴백을 연다.
+        // 자동 처리 상태: idle → running → succeeded/failed.
+        // failed일 때만 크롬 폴백 안내를 보여준다.
         var webActionState by remember(checkKey) { mutableStateOf("idle") }
+        // 크롬(Custom Tab)을 열어둔 상태. 돌아오면(ON_RESUME) 자동 재검증하고
+        // 자동 처리도 다시 시도한다. 크롬에 있는 동안은 재시도를 멈춘다
+        // (사용자가 크롬에서 커밋하는 중에 앱이 겹쳐 POST하지 않게).
+        var chromeOpened by remember(checkKey) { mutableStateOf(false) }
+        var resumeTick by remember(checkKey) { mutableIntStateOf(0) }
+        val stepActivity = context as? androidx.activity.ComponentActivity
+        DisposableEffect(stepActivity, checkKey) {
+            val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
+                    chromeOpened
+                ) {
+                    chromeOpened = false
+                    resumeTick++
+                }
+            }
+            stepActivity?.lifecycle?.addObserver(observer)
+            onDispose { stepActivity?.lifecycle?.removeObserver(observer) }
+        }
+        // 크롬에서 돌아오면 기다리지 않고 바로 다시 확인해 진행한다.
+        LaunchedEffect(resumeTick) {
+            if (resumeTick == 0 || returnedFrom != step) return@LaunchedEffect
+            if (checkDoneTwice(check)) {
+                returnedFrom = -1
+                go(next)
+            }
+        }
         LaunchedEffect(checkKey) {
             var doneStreak = 0
             while (true) {
@@ -589,25 +621,22 @@ fun WizardScreen(onDone: () -> Unit) {
             delay(3000)
             if (verifiedChecks[step] == null) checkSlow = true
         }
-        // 웹 화면을 열기 전에 로그인 쿠키로 직접 POST를 먼저 시도한다.
+        // 웹 화면을 열기 전에 페이지 내부 JS fetch로 먼저 처리한다.
         // 성공하면 위 확인 루프가 실제 반영을 검증한 뒤에만 다음 단계로 간다.
-        // 내용이 다른 파일(MISMATCH)은 교체가 될 때까지 30초마다 다시 시도한다
-        // (웹 편집 화면은 자동 커밋이 안 돼서 폴백으로는 못 고친다).
-        // 파일이 없는 경우(NOT_DONE) 실패하면 기존처럼 웹 화면 폴백을 연다.
-        LaunchedEffect(checkKey, checkFresh) {
+        // 내용이 다른 파일(MISMATCH)은 교체가 될 때까지 30초마다 다시 시도한다.
+        // 파일이 없는 경우(NOT_DONE) 실패하면 크롬 폴백 안내를 보여준다.
+        // 크롬에서 돌아오면(resumeTick) 자동 처리를 다시 시도한다.
+        LaunchedEffect(checkKey, checkFresh, resumeTick) {
             if (webAction == null || !checkFresh) return@LaunchedEffect
             var succeededAtMs = 0L
             while (true) {
-                val current = lastCheck
-                if (current != GithubApi.Check.NOT_DONE &&
-                    current != GithubApi.Check.MISMATCH
-                ) {
+                // 크롬에 가 있는 동안은 겹쳐 처리하지 않는다
+                if (chromeOpened) {
                     delay(2000)
                     continue
                 }
-                // 웹 화면을 수동으로 닫고 돌아온 경우: 없는 파일은 다시
-                // 자동으로 처리하지 않지만, 내용 교체는 계속 시도한다.
-                if (returnedFrom == step &&
+                val current = lastCheck
+                if (current != GithubApi.Check.NOT_DONE &&
                     current != GithubApi.Check.MISMATCH
                 ) {
                     delay(2000)
@@ -657,33 +686,41 @@ fun WizardScreen(onDone: () -> Unit) {
         } else {
             newTask
         }
-        // 웹 화면은 직접 POST가 없거나 실패했을 때만 자동으로 연다.
-        val shouldAutoOpen = checkFresh &&
+        // 크롬 폴백은 자동 처리가 없거나 실패했을 때만 안내한다.
+        // 인앱 WebView에서는 GitHub Commit 버튼이 눌리지 않으므로
+        // 웹 화면을 자동으로 열지 않고, 안내를 보여준 뒤 사용자가
+        // 큰 버튼을 누르면 크롬(Custom Tab)으로 연다.
+        val showChromeGuide = checkFresh &&
             (lastCheck == GithubApi.Check.NOT_DONE ||
                 lastCheck == GithubApi.Check.MISMATCH) &&
-            // 내용 교체는 직접 POST 재시도가 본체라 웹 편집 화면을
-            // 자동으로 열지 않는다 (열면 재시도 루프가 죽는다).
-            !(lastCheck == GithubApi.Check.MISMATCH && webAction != null) &&
             (webAction == null || webActionState == "failed") &&
-            returnedFrom != step &&
-            autoOpenAttemptedSteps[step] != true
-        LaunchedEffect(checkKey, lastCheck, shouldAutoOpen) {
-            if (!shouldAutoOpen) return@LaunchedEffect
-            delay(1000)
-            if (webTask == null && returnedFrom != step &&
-                autoOpenAttemptedSteps[step] != true
-            ) {
+            returnedFrom != step
+
+        @Composable
+        fun ChromeGuide() {
+            Explain(chromeGuideText)
+            Spacer(Modifier.height(16.dp))
+            PrimaryButton("👉 크롬 열기") {
+                chromeOpened = true
+                returnedFrom = step
                 markAutoOpenAttempted(step)
-                webTask = task
+                openChromeCustomTab(context, task.url)
+            }
+            SecondaryButton("✅ 다 했어요, 다음으로") {
+                advanceIfVerified(check, next, task.manualFailMessage)
+            }
+            if (manualDoneMessage.isNotEmpty()) {
+                Explain(manualDoneMessage)
             }
         }
+
         when {
             lastCheck == GithubApi.Check.DONE -> Explain(alreadyDoneText)
             returnedFrom == step -> {
                 if (lastCheck == GithubApi.Check.MISMATCH) {
                     Explain("다른 내용이 올라가 있어요. 앱이 바꾸고 있어요…")
                 }
-                OpenThenDone(task = task, next = next, verifyCheck = check)
+                ChromeGuide()
             }
             lastCheck == null && !checkSlow -> {
                 Spacer(Modifier.height(8.dp))
@@ -701,30 +738,28 @@ fun WizardScreen(onDone: () -> Unit) {
                 }
             }
             lastCheck == GithubApi.Check.MISMATCH && webAction != null -> {
-                // 교체 재시도 대기 중. 수동으로 편집 화면을 열 수도 있다.
+                // 교체 재시도 대기 중. 크롬에서 직접 고칠 수도 있다.
                 Explain("다른 내용이 올라가 있어요. 앱이 바꾸고 있어요…")
-                OpenThenDone(task = task, next = next, verifyCheck = check)
+                ChromeGuide()
             }
-            shouldAutoOpen -> {
+            showChromeGuide -> {
                 if (lastCheck == GithubApi.Check.MISMATCH) {
                     Explain("다른 내용이 올라가 있어요. 앱이 바꾸고 있어요…")
-                } else {
-                    Explain("자동으로 열고 있어요…")
                 }
-                OpenThenDone(task = task, next = next, verifyCheck = check)
+                ChromeGuide()
             }
             lastCheck == GithubApi.Check.RATE_LIMITED -> {
                 Explain("확인이 잠깐 막혔어요.\n아래 버튼을 눌러주세요.")
-                OpenThenDone(task = task, next = next, verifyCheck = check)
+                ChromeGuide()
             }
             else -> {
-                // 확인이 오래 걸리거나 이미 자동 열기를 시도한 경우에도
-                // 기다리라는 말만 보여주지 않고 누를 버튼을 바로 보여준다.
+                // 확인이 오래 걸리는 경우에도 기다리라는 말만 보여주지 않고
+                // 누를 버튼을 바로 보여준다.
                 Explain("아래 버튼을 눌러주세요.")
-                OpenThenDone(task = task, next = next, verifyCheck = check)
+                ChromeGuide()
             }
         }
-        // 직접 POST 결과 한 줄. 실패 원인을 스크린샷으로 볼 수 있게 한다.
+        // 자동 처리 결과 한 줄. 실패 원인을 스크린샷으로 볼 수 있게 한다.
         val webDetail = webActionDetails[step].orEmpty()
         if (webDetail.isNotEmpty() && lastCheck != GithubApi.Check.DONE) {
             Spacer(Modifier.height(8.dp))
@@ -735,10 +770,14 @@ fun WizardScreen(onDone: () -> Unit) {
                 textAlign = TextAlign.Center
             )
         }
-        // 수동 완료 버튼은 항상 보여주되 검증(DONE 2회)을 통과해야만
-        // 넘어간다. 안 됐으면 이 단계에 머물면서 안내한다.
-        // (웹 화면을 다녀온 뒤에는 OpenThenDone이 같은 버튼을 보여주므로 중복 방지)
-        if (returnedFrom != step) {
+        // 수동 완료 버튼은 검증(DONE 2회)을 통과해야만 넘어간다.
+        // 크롬 안내 화면이 같은 버튼을 보여줄 때는 중복 표시하지 않는다.
+        if (returnedFrom != step && !showChromeGuide &&
+            lastCheck != null &&
+            lastCheck != GithubApi.Check.MISMATCH &&
+            lastCheck != GithubApi.Check.RATE_LIMITED &&
+            lastCheck != GithubApi.Check.NOT_DONE
+        ) {
             Spacer(Modifier.height(12.dp))
             PrimaryButton("✅ 다 했어요, 다음으로") {
                 advanceIfVerified(check, next, task.manualFailMessage)
@@ -957,8 +996,22 @@ fun WizardScreen(onDone: () -> Unit) {
                     ),
                     next = 4,
                     intervalMs = 30_000L,
-                    // 웹 화면 없이 로그인 쿠키로 저장소를 직접 만든다
-                    webAction = { GithubWebApi.createRepo(context, user) }
+                    // 주 경로: 페이지 내부 JS fetch. 실패하면 OkHttp POST,
+                    // 그래도 안 되면 크롬 폴백 안내가 뜬다.
+                    webAction = {
+                        val js = GithubJsApi.createRepo(context, user)
+                        if (js.success) {
+                            js
+                        } else {
+                            val http = GithubWebApi.createRepo(context, user)
+                            if (http.success) http
+                            else GithubWebApi.Result(
+                                false, "js:${js.detail} http:${http.detail}"
+                            )
+                        }
+                    },
+                    chromeGuideText =
+                        "크롬이 열려요.\n초록색 Create repository 버튼을\n눌러주세요"
                 )
             }
 
@@ -1026,13 +1079,28 @@ fun WizardScreen(onDone: () -> Unit) {
                         editorContent = content
                     ),
                     next = screen + 1,
-                    // 웹 화면 없이 로그인 쿠키로 파일을 직접 올린다.
+                    // 주 경로: 페이지 내부 JS fetch. 실패하면 OkHttp POST,
+                    // 그래도 안 되면 크롬 폴백 안내가 뜬다.
                     // 내용이 다르면 교체(update), 없으면 생성(create).
                     webAction = { current ->
-                        if (current == GithubApi.Check.MISMATCH) {
-                            GithubWebApi.updateFile(context, user, filename, content)
+                        val mismatch = current == GithubApi.Check.MISMATCH
+                        val js = if (mismatch) {
+                            GithubJsApi.updateFile(context, user, filename, content)
                         } else {
-                            GithubWebApi.createFile(context, user, filename, content)
+                            GithubJsApi.createFile(context, user, filename, content)
+                        }
+                        if (js.success) {
+                            js
+                        } else {
+                            val http = if (mismatch) {
+                                GithubWebApi.updateFile(context, user, filename, content)
+                            } else {
+                                GithubWebApi.createFile(context, user, filename, content)
+                            }
+                            if (http.success) http
+                            else GithubWebApi.Result(
+                                false, "js:${js.detail} http:${http.detail}"
+                            )
                         }
                     }
                 )
@@ -1050,16 +1118,34 @@ fun WizardScreen(onDone: () -> Unit) {
                     )
                 }
                 var pagesOpening by remember { mutableStateOf(false) }
-                val pagesTask = WebTask(
-                    "주소 켜기",
-                    "자동으로 켜고 있어요…",
-                    "https://github.com/$user/$repo/settings/pages",
-                    // 브랜치/Save 누름은 WebGuide가 위치를 찾아 진짜 터치로 한다
-                    pagesAuto = true
-                )
+                // 설정 페이지는 인앱 WebView가 아니라 크롬(Custom Tab)으로 연다.
+                // 열기 전에 안내를 먼저 보여주고, 돌아오면 자동으로 다시 확인한다.
+                var pagesChromeGuide by remember { mutableStateOf(false) }
+                var pagesChromeOpened by remember { mutableStateOf(false) }
+                val pagesUrl = "https://github.com/$user/$repo/settings/pages"
                 fun openPages() {
+                    pagesChromeGuide = true
+                }
+                fun launchPagesChrome() {
                     markAutoOpenAttempted(screen)
-                    webTask = pagesTask
+                    returnedFrom = screen
+                    pagesChromeOpened = true
+                    openChromeCustomTab(context, pagesUrl)
+                }
+                // 크롬에서 돌아오면(ON_RESUME) 확인을 자동으로 시작한다
+                val pagesActivity = context as? androidx.activity.ComponentActivity
+                DisposableEffect(pagesActivity) {
+                    val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME &&
+                            pagesChromeOpened
+                        ) {
+                            pagesChromeOpened = false
+                            failed = false
+                            checking = true
+                        }
+                    }
+                    pagesActivity?.lifecycle?.addObserver(observer)
+                    onDispose { pagesActivity?.lifecycle?.removeObserver(observer) }
                 }
                 // Pages 자동 켜기가 끝나 돌아오면 확인까지 자동으로 시작
                 LaunchedEffect(pagesCheckTrigger) {
@@ -1130,6 +1216,14 @@ fun WizardScreen(onDone: () -> Unit) {
                     Explain("확인하고 있어요…")
                     Spacer(Modifier.height(24.dp))
                     CircularProgressIndicator(modifier = Modifier.size(56.dp))
+                } else if (pagesChromeGuide) {
+                    Explain("크롬이 열려요.\nBranch에서 main을 고르고\nSave를 눌러주세요")
+                    Spacer(Modifier.height(16.dp))
+                    PrimaryButton("👉 크롬 열기") { launchPagesChrome() }
+                    SecondaryButton("✅ 다 했어요, 다음으로") {
+                        failed = false
+                        checking = true
+                    }
                 } else if (failed) {
                     Explain("아직 안 됐어요 😢\n1분쯤 기다렸다가\n아래 버튼을 다시 눌러주세요.")
                     Spacer(Modifier.height(16.dp))
@@ -1150,9 +1244,9 @@ fun WizardScreen(onDone: () -> Unit) {
                     Spacer(Modifier.height(16.dp))
                     PrimaryButton("👉 여기를 누르세요") { openPages() }
                 } else if (pagesOpening) {
-                    Explain("자동으로 열고 있어요…")
+                    Explain("크롬이 열려요.\nBranch에서 main을 고르고\nSave를 눌러주세요")
                     Spacer(Modifier.height(16.dp))
-                    PrimaryButton("👉 여기를 누르세요") { openPages() }
+                    PrimaryButton("👉 크롬 열기") { launchPagesChrome() }
                 } else {
                     Explain("아래 버튼을 눌러주세요.")
                     Spacer(Modifier.height(16.dp))
