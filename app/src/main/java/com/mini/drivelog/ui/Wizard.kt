@@ -418,7 +418,9 @@ fun WizardScreen(onDone: () -> Unit) {
                     )
                     go(11)
                 } catch (e: Exception) {
-                    error = "연결이 안 됐어요. 다시 눌러서 로그인해 주세요."
+                    // 테슬라가 돌려준 실제 이유를 그대로 보여준다 (짐작하지 않게)
+                    val why = (e.message ?: e.javaClass.simpleName).take(200)
+                    error = "연결이 안 됐어요.\n테슬라 답변: $why\n\n비밀 코드를 잘못 읽었을 수 있어요.\n아래 '테슬라 코드 다시 읽기'를 눌러주세요."
                 } finally {
                     busy = false
                 }
@@ -1768,6 +1770,14 @@ fun WizardScreen(onDone: () -> Unit) {
                     PrimaryButton("👉 여기를 누르세요") { openTeslaLogin() }
                     if (Prefs.refreshToken.isNotEmpty()) {
                         SecondaryButton("이미 로그인했어요, 다음으로") { go(11) }
+                    }
+                    if (error.isNotEmpty()) {
+                        SecondaryButton("테슬라 코드 다시 읽기") {
+                            scrapedSecret = ""
+                            Prefs.clientSecret = ""
+                            Prefs.partnerRegistered = false
+                            go(9)
+                        }
                     }
                 }
             }

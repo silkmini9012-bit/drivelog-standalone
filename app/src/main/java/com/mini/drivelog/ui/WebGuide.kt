@@ -1073,7 +1073,8 @@ fun teslaCodesScrapeJs(appName: String? = null, domain: String? = null): String 
   if (!id) { var um = all.match(uuidRe); if (um) id = um[0]; }
   // 테슬라 비밀 코드는 'ta-secret.'으로 시작한다. 주소(…github.io) 같은 글자를 잘못 읽지 않게
   // 그 모양을 먼저 찾고, 없으면 점·슬래시 없는 긴 글자만 받는다.
-  var ts = all.match(/ta-secret\.[A-Za-z0-9_-]{10,}/);
+  // 비밀 코드에는 @ + / = 같은 기호도 들어간다 (실제 확인). 공백 전까지 전부 읽는다.
+  var ts = all.match(/ta-secret\.[^\s'"<>]{10,}/);
   secret = ts ? ts[0] : afterLabel(/client\s*secret/i, /(?:^|[^A-Za-z0-9._\/-])([A-Za-z0-9_-]{24,})(?![A-Za-z0-9._\/-])/);
   if (secret === id || /github\.io|http/.test(secret)) secret = '';
   // 라벨로 못 찾으면 입력칸 값 중 코드처럼 생긴 것을 쓴다
