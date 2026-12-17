@@ -682,11 +682,11 @@ fun WebGuideScreen(
                             "dash-save" -> "⑤ 주소는 앱이 넣어뒀어요.\n노란 테두리 '저장'을 누르세요\n(칸 옆에 '추가'가 있으면 그것부터)" to true
                             "dash-eye" -> "⑥ 점(•••) 오른쪽의\n노란 테두리 눈 모양을 누르세요" to true
                             "dash-ready" -> "끝났어요! 아무것도 누르지 마세요.\n앱이 코드를 읽고 넘어가요…" to false
-                            "edit-origin-paste" -> "① '허용되는 출처 URL' 노란 칸을 꾹 누르고\n'붙여넣기'를 누르세요 (주소는 복사돼 있어요)" to true
-                            "edit-origin-plus" -> "② 그 칸 오른쪽의\n노란 테두리 '+'를 누르세요" to true
-                            "edit-redirect-paste" -> "③ '허용되는 리디렉션 URI' 노란 칸을 꾹 누르고\n'붙여넣기'를 누르세요 (주소는 복사돼 있어요)" to true
-                            "edit-redirect-plus" -> "④ 그 칸 오른쪽의\n노란 테두리 '+'를 누르세요" to true
-                            "edit-submit" -> "⑤ 맨 아래 노란 테두리\n'${obj?.optString("label").orEmpty()}' 버튼을 누르세요" to true
+                            "edit-origin-paste" -> "① '허용되는 출처 URL' 노란 칸을 꾹 누르고\n'붙여넣기'를 누르세요 ('+'는 누르지 마세요)" to true
+                            "edit-origin-remove", "edit-redirect-remove", "edit-return-remove" ->
+                                "늘어난 빈 칸을 지워야 해요.\n그 칸 오른쪽의 노란 테두리 '×'를 누르세요\n('+'는 누르지 마세요)" to true
+                            "edit-redirect-paste" -> "② '허용되는 리디렉션 URI' 노란 칸을 꾹 누르고\n'붙여넣기'를 누르세요 ('+'는 누르지 마세요)" to true
+                            "edit-submit" -> "③ 맨 아래 노란 테두리\n'${obj?.optString("label").orEmpty()}' 버튼을 누르세요" to true
                             "edit-wait" -> "잠시만요… 화면을 읽고 있어요" to false
                             "none" -> {
                                 if (++noneCount >= 3 && teslaAutoSubmit && !requestOpened) {
@@ -1618,25 +1618,47 @@ fun teslaDashJs(appName: String, domain: String): String = """
     // innerText에는 칸 안의 글자가 안 들어간다 → 화면에 글자로 보이면 '+'로 추가된 것
     var originAdded = text.indexOf(origin) >= 0 && text.replace(redirect, '').indexOf(origin) >= 0;
     var redirectAdded = text.indexOf(redirect) >= 0;
-    // 실제 화면: 예시 글자(example.sample.com)가 든 칸이 위에서부터 출처 → 리디렉션 → 반환 순서
-    var urlInputs = allInputs.filter(function(i) { return /example\.sample\.com/.test(i.placeholder || ''); });
-    var steps = [
-      {added: originAdded, inp: inputFor(/출처|origin/) || urlInputs[0], want: origin, key: 'origin'},
-      {added: redirectAdded, inp: inputFor(/리디렉션|리다이렉트|redirect/) || urlInputs[1], want: redirect, key: 'redirect'}
-    ];
-    for (var k = 0; k < steps.length; k++) {
-      var st = steps[k];
-      if (!st.inp) return plain('edit-wait');   // 칸을 못 찾으면 절대 다음으로 건너뛰지 않는다
-      var v = (st.inp.value || '').trim();
-      if (v === st.want) window['__dlHad_' + st.key] = 1;
-      // '+'를 누르면 칸이 비워지며 추가되는 경우도 추가된 것으로 본다
-      if (st.added || (!v && window['__dlHad_' + st.key])) continue;
-      if (v === st.want) {
-        var plus = plusNear(st.inp);
-        if (plus) return target('edit-' + st.key + '-plus', plus);
-        return target('edit-' + st.key + '-plus', st.inp);
+    // 실제 화면(확인함): 칸에 주소를 넣으면 그걸로 입력된 것이고, '+'는 빈 칸을 하나 더 만든다.
+    // 늘어난 빈 칸 오른쪽에는 '×'가 있다. 칸은 제목 글자 사이의 위치로 묶는다.
+    function labelEl(re) { var l = byText(re); return l.length ? l[0] : null; }
+    var lOrigin = labelEl(/^허용되는 출처|^allowed origin/);
+    var lRedirect = labelEl(/^허용되는 리디렉션|^allowed redirect/);
+    var lReturn = labelEl(/^허용되는 반환|^allowed returned/);
+    function after(a, b) { return a && b && (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING); }
+    function group(start, end) {
+      return allInputs.filter(function(i) { return after(start, i) && (!end || after(i, end)); });
+    }
+    function rowButton(inp) {
+      var box = inp;
+      for (var d = 0; d < 5 && box; d++) {
+        box = box.parentElement;
+        if (!box) break;
+        var b = Array.prototype.filter.call(box.querySelectorAll('button, [role=button]'), vis);
+        if (b.length) return b[b.length - 1];
       }
-      return target('edit-' + st.key + '-paste', st.inp);
+      return null;
+    }
+    function isPlus(btn) { return btn && /^\+$/.test(own(btn)); }
+    var groups = [
+      {key: 'origin', want: origin, inputs: group(lOrigin, lRedirect)},
+      {key: 'redirect', want: redirect, inputs: group(lRedirect, lReturn)},
+      {key: 'return', want: null, inputs: group(lReturn, null)}
+    ];
+    if (!lOrigin || !lRedirect || !groups[0].inputs.length || !groups[1].inputs.length) return plain('edit-wait');
+    for (var g = 0; g < groups.length; g++) {
+      var gr = groups[g];
+      var has = gr.inputs.some(function(i) { return (i.value || '').trim() === gr.want; });
+      if (gr.want && !has) {
+        var empty = gr.inputs.filter(function(i) { return !(i.value || '').trim(); })[0] || gr.inputs[0];
+        return target('edit-' + gr.key + '-paste', empty);
+      }
+      // 실수로 늘어난 빈 칸은 오른쪽 '×'로 지운다 (빈 칸이 남으면 저장이 안 될 수 있다)
+      for (var j = 0; j < gr.inputs.length; j++) {
+        var inp = gr.inputs[j];
+        if ((inp.value || '').trim()) continue;
+        var rb = rowButton(inp);
+        if (rb && !isPlus(rb)) return target('edit-' + gr.key + '-remove', rb);
+      }
     }
     // 둘 다 들어갔으면 맨 아래 버튼 (글자는 화면에서 그대로 읽는다)
     var btns = Array.prototype.filter.call(document.querySelectorAll('button'), function(b) {
