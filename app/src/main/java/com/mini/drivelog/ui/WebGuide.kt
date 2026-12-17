@@ -71,12 +71,31 @@ fun WebGuideScreen(
     // 화면에 보이게 스크롤+강조하고 자동으로 눌러준다.
     // (구글 계정으로 만든 GitHub 계정은 비밀번호 로그인이 안 된다)
     githubGoogleLogin: Boolean = false,
+    // true면 GitHub 파일 편집 페이지에서 Commit changes를 자동으로 눌러준다
+    // (다이얼로그 확인 버튼까지). 커밋 후 편집 페이지를 벗어나면 onAutoDone 호출.
+    githubAutoCommit: Boolean = false,
+    // 저장소 이름(<사용자>.github.io)을 주면 Create repository를 자동으로 눌러준다.
+    // 이미 있는 저장소면 그것도 완료로 보고 onAutoDone 호출.
+    githubAutoCreateRepo: String? = null,
+    // true면 GitHub Pages Save 자동 클릭 완료를 감지해 onAutoDone 호출
+    githubPagesAuto: Boolean = false,
+    // true면 테슬라 개발자 등록 폼 제출 버튼을 자동으로 눌러준다
+    // (필수 칸이 비어 있으면 누르지 않고 안내만 바꾼다)
+    teslaAutoSubmit: Boolean = false,
+    // 자동 동작이 끝나면 호출된다. 위저드는 웹 화면을 닫고 다음 단계로 넘어간다.
+    onAutoDone: (() -> Unit)? = null,
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
     var loading by remember { mutableStateOf(true) }
     var currentUrl by remember { mutableStateOf(url) }
     var usernameFound by remember { mutableStateOf(false) }
+    var autoDoneFired by remember { mutableStateOf(false) }
+    fun fireAutoDone() {
+        if (autoDoneFired) return
+        autoDoneFired = true
+        onAutoDone?.invoke()
+    }
     // 안내 문구. Google 버튼을 못 찾으면 폴백 문구로 바뀐다.
     var guideText by remember { mutableStateOf(guide) }
 
@@ -215,7 +234,7 @@ fun WebGuideScreen(
                         when (status) {
                             "clicked", "found" -> {
                                 notFoundCount = 0
-                                guideText = "구글 계정으로 로그인하세요."
+                                guideText = "구글 계정만 골라주세요. 이것만 직접 눌러주세요."
                             }
                             "notfound" -> {
                                 notFoundCount++
@@ -224,6 +243,101 @@ fun WebGuideScreen(
                                     guideText = "아래로 내려서 Google 버튼을 누르세요."
                                 }
                             }
+                        }
+                    }
+                }
+            }
+        }
+
+        // GitHub 파일 올리기: Commit changes(다이얼로그 확인까지) 자동 클릭.
+        // 커밋이 끝나 편집 페이지를 벗어나면 자동으로 닫고 다음 단계로.
+        if (githubAutoCommit) {
+            LaunchedEffect(Unit) {
+                var commitClicked = false
+                while (!autoDoneFired) {
+                    delay(1000)
+                    val page = currentUrl
+                    val isEditor = page.contains("github.com/") &&
+                        (page.contains("/new/") || page.contains("/edit/"))
+                    if (isEditor) {
+                        webView.evaluateJavascript(GITHUB_COMMIT_JS) { result ->
+                            val status = result?.trim()?.trim('"').orEmpty()
+                            if (status == "clicked" || status == "dialog") {
+                                commitClicked = true
+                                guideText = "잠깐만 기다리세요. 자동으로 올리고 있어요."
+                            }
+                        }
+                    } else if (commitClicked && page.contains("github.com/")) {
+                        // 커밋 완료 후 파일/저장소 페이지로 이동한 상태
+                        delay(800)
+                        fireAutoDone()
+                    }
+                }
+            }
+        }
+        // GitHub 저장소 만들기: 이름이 미리 채워진 경우에만 Create repository 자동 클릭.
+        // 이미 있는 저장소면 완료로 보고 넘어간다.
+        if (githubAutoCreateRepo != null) {
+            LaunchedEffect(Unit) {
+                while (!autoDoneFired) {
+                    delay(1000)
+                    val page = currentUrl
+                    val path = runCatching { Uri.parse(page).path.orEmpty() }.getOrDefault("")
+                    val segments = path.trim('/').split('/').filter { it.isNotEmpty() }
+                    if (segments.size >= 2 && segments[1] == githubAutoCreateRepo) {
+                        // 저장소 페이지에 도착 = 만들기 완료
+                        delay(800)
+                        fireAutoDone()
+                    } else if (page.contains("github.com/new")) {
+                        webView.evaluateJavascript(githubCreateRepoJs(githubAutoCreateRepo)) { result ->
+                            val status = result?.trim()?.trim('"').orEmpty()
+                            when (status) {
+                                "exists" -> fireAutoDone()
+                                "clicked" ->
+                                    guideText = "잠깐만 기다리세요. 자동으로 만들고 있어요."
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        // GitHub Pages 켜기: Save 자동 클릭(autofillJs)이 끝나면 자동으로 닫는다.
+        if (githubPagesAuto) {
+            LaunchedEffect(Unit) {
+                var doneCount = 0
+                while (!autoDoneFired) {
+                    delay(1500)
+                    if (!currentUrl.contains("settings/pages")) continue
+                    webView.evaluateJavascript(GITHUB_PAGES_DONE_JS) { result ->
+                        val status = result?.trim()?.trim('"').orEmpty()
+                        if (status == "done") {
+                            guideText = "다 켰어요. 잠깐만 기다리세요."
+                            // Save 클릭 직후 새로고침될 수 있어 두 번 확인하고 닫는다
+                            if (++doneCount >= 2) fireAutoDone()
+                        } else {
+                            doneCount = 0
+                        }
+                    }
+                }
+            }
+        }
+        // 테슬라 개발자 등록: 서식 자동완성이 끝난 뒤 제출 버튼 자동 클릭.
+        // 필수 칸이 비어 있으면 누르지 않고 안내만 바꾼다.
+        // 로그인 화면에서는 누르지 않는다 (본인 인증).
+        if (teslaAutoSubmit) {
+            LaunchedEffect(Unit) {
+                while (!autoDoneFired) {
+                    delay(1500)
+                    if (!currentUrl.contains("developer.tesla.com") &&
+                        !currentUrl.contains("auth.tesla.com")
+                    ) continue
+                    webView.evaluateJavascript(TESLA_SUBMIT_JS) { result ->
+                        val status = result?.trim()?.trim('"').orEmpty()
+                        guideText = when (status) {
+                            "login" -> "로그인만 해주세요. 이것만 직접 눌러주세요."
+                            "empty" -> "빈 칸이 있어요. 그것만 적어주세요."
+                            "submitted" -> "제출했어요. 잠깐만 기다리세요."
+                            else -> guideText
                         }
                     }
                 }
@@ -515,3 +629,158 @@ fun teslaCodesScrapeJs(): String = """
   return JSON.stringify({id: id, secret: secret});
 })();
 """.trimIndent()
+
+/**
+ * GitHub 파일 편집 페이지에서 Commit changes를 자동으로 누른다.
+ * 1) 커밋 다이얼로그가 떠 있으면 그 안의 확인 버튼을 누른다.
+ * 2) 아니면 편집 화면의 Commit changes 버튼을 누른다 (활성화된 경우만).
+ * 반환값: "dialog" / "clicked" / "disabled" / "notfound"
+ */
+private const val GITHUB_COMMIT_JS = """
+(function() {
+  function visible(el) {
+    var r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+  function findCommit(root) {
+    var btns = root.querySelectorAll('button, input[type=submit]');
+    for (var i = 0; i < btns.length; i++) {
+      var t = (btns[i].innerText || btns[i].value || '').trim();
+      if (t.indexOf('Commit changes') === 0 && visible(btns[i])) return btns[i];
+    }
+    return null;
+  }
+  function press(btn, flag) {
+    btn.scrollIntoView({block: 'center', behavior: 'smooth'});
+    btn.style.outline = '5px solid #2EA043';
+    btn.style.outlineOffset = '3px';
+    if (!window[flag]) {
+      window[flag] = true;
+      setTimeout(function() { btn.click(); }, 800);
+    }
+  }
+  // 다이얼로그 확인 버튼 먼저
+  var dlgs = document.querySelectorAll('[role=dialog], dialog');
+  for (var d = 0; d < dlgs.length; d++) {
+    if (!visible(dlgs[d])) continue;
+    var db = findCommit(dlgs[d]);
+    if (db && !db.disabled) { press(db, '__dlDialogClicked'); return 'dialog'; }
+  }
+  var btn = findCommit(document);
+  if (!btn) return 'notfound';
+  if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return 'disabled';
+  press(btn, '__dlCommitClicked');
+  return 'clicked';
+})();
+"""
+
+/**
+ * GitHub 저장소 만들기 페이지에서 Create repository를 자동으로 누른다.
+ * 이름 칸이 기대한 이름(<사용자>.github.io)일 때만 누른다.
+ * 반환값: "clicked" / "exists"(이미 있음) / "waiting"
+ */
+fun githubCreateRepoJs(expectedRepo: String): String {
+  val expected = JSONObject.quote(expectedRepo)
+  return """
+  (function() {
+    var expected = $expected;
+    var text = document.body ? document.body.innerText : '';
+    if (/already exists/i.test(text)) return 'exists';
+    var input = document.querySelector(
+      '#repository_name, input[name="repository[name]"], input[name*="name" i][type="text"]');
+    if (!input || input.value.trim() !== expected) return 'waiting';
+    var btns = document.querySelectorAll('button, input[type=submit]');
+    for (var i = 0; i < btns.length; i++) {
+      var t = (btns[i].innerText || btns[i].value || '').trim();
+      if (t !== 'Create repository') continue;
+      if (btns[i].disabled) return 'waiting';
+      btns[i].scrollIntoView({block: 'center', behavior: 'smooth'});
+      btns[i].style.outline = '5px solid #2EA043';
+      btns[i].style.outlineOffset = '3px';
+      if (!window.__dlCreateClicked) {
+        window.__dlCreateClicked = true;
+        var b = btns[i];
+        setTimeout(function() { b.click(); }, 800);
+      }
+      return 'clicked';
+    }
+    return 'waiting';
+  })();
+  """.trimIndent()
+}
+
+/** Pages Save 자동 클릭이 끝났는지 확인한다. */
+private const val GITHUB_PAGES_DONE_JS = """
+(function() {
+  if (window.__dlPagesDone) return 'done';
+  var text = document.body ? document.body.innerText : '';
+  if (text.indexOf('Your site is live') >= 0) return 'done';
+  return 'waiting';
+})();
+"""
+
+/**
+ * 테슬라 개발자 등록 폼 제출 버튼을 자동으로 누른다.
+ * - 로그인 화면(비밀번호 칸)이면 누르지 않는다: "login"
+ * - 필수 칸이 비어 있거나 버튼이 비활성이면 누르지 않는다: "empty"
+ * - 이미 코드가 보이는 화면이면 누르지 않는다: "waiting" (스크래핑이 닫아준다)
+ * - 자동완성이 끝날 시간을 주기 위해 준비 상태가 3번 연속 확인된 뒤 누른다.
+ * 반환값: "submitted" / "login" / "empty" / "waiting"
+ */
+private const val TESLA_SUBMIT_JS = """
+(function() {
+  if (window.__dlTeslaSubmitted) return 'submitted';
+  function visible(el) {
+    var r = el.getBoundingClientRect();
+    return r.width > 0 && r.height > 0;
+  }
+  var pw = document.querySelector('input[type=password]');
+  if (pw && visible(pw)) return 'login';
+  var text = document.body ? document.body.innerText : '';
+  // 이미 등록된 앱 코드가 보이는 화면이면 제출할 게 없다
+  if (/client\s*id/i.test(text) &&
+      /[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}/.test(text)) {
+    return 'waiting';
+  }
+  var keywords = ['submit', 'create app', 'create application', 'register',
+                  '제출', '등록하기', '앱 만들기'];
+  var btn = null;
+  var btns = document.querySelectorAll('button, input[type=submit]');
+  for (var i = 0; i < btns.length; i++) {
+    if (!visible(btns[i])) continue;
+    var t = (btns[i].innerText || btns[i].value || '').trim().toLowerCase();
+    for (var k = 0; k < keywords.length; k++) {
+      if (t === keywords[k] || t.indexOf(keywords[k]) === 0) { btn = btns[i]; break; }
+    }
+    if (btn) break;
+  }
+  if (!btn) return 'waiting';
+  // 필수 칸 확인
+  var req = document.querySelectorAll(
+    'input[required], textarea[required], select[required], [aria-required="true"]');
+  for (var r = 0; r < req.length; r++) {
+    var el = req[r];
+    if (!visible(el)) continue;
+    if (el.type === 'checkbox' || el.type === 'radio') {
+      if (!el.checked) return 'empty';
+    } else if (!el.value || !el.value.trim()) {
+      return 'empty';
+    }
+  }
+  if (btn.disabled || btn.getAttribute('aria-disabled') === 'true') return 'empty';
+  // 자동완성 재시도(최대 약 7초)가 끝나도록 준비 상태를 몇 번 확인한 뒤 누른다
+  window.__dlTeslaReadyCount = (window.__dlTeslaReadyCount || 0) + 1;
+  if (window.__dlTeslaReadyCount < 3) return 'waiting';
+  btn.scrollIntoView({block: 'center', behavior: 'smooth'});
+  btn.style.outline = '5px solid #2EA043';
+  btn.style.outlineOffset = '3px';
+  if (!window.__dlTeslaSubmitScheduled) {
+    window.__dlTeslaSubmitScheduled = true;
+    setTimeout(function() {
+      window.__dlTeslaSubmitted = true;
+      btn.click();
+    }, 800);
+  }
+  return 'submitted';
+})();
+"""

@@ -78,7 +78,17 @@ private data class WebTask(
     // true면 GitHub 로그인/가입 페이지에서 Google 버튼을 자동으로 눌러준다
     val githubGoogleLogin: Boolean = false,
     // true면 페이지에 나온 테슬라 코드 두 개를 앱이 자동으로 읽는다 (복사 불필요)
-    val scrapeCodes: Boolean = false
+    val scrapeCodes: Boolean = false,
+    // true면 Commit changes를 자동으로 눌러준다 (다이얼로그 확인까지)
+    val autoCommit: Boolean = false,
+    // 저장소 이름을 주면 Create repository를 자동으로 눌러준다
+    val autoCreateRepo: String? = null,
+    // true면 Pages Save 완료를 감지해 자동으로 닫고 확인까지 이어간다
+    val pagesAuto: Boolean = false,
+    // true면 테슬라 등록 폼 제출 버튼을 자동으로 눌러준다
+    val teslaAutoSubmit: Boolean = false,
+    // 자동 동작 완료 시 넘어갈 화면 번호 (null이면 수동 닫기)
+    val autoNext: Int? = null
 )
 
 @Composable
@@ -120,6 +130,10 @@ fun WizardScreen(onDone: () -> Unit) {
     // 테슬라 페이지에서 앱이 자동으로 읽은 코드 두 개 (사용자는 복사하지 않는다)
     var scrapedId by remember { mutableStateOf(Prefs.clientId) }
     var scrapedSecret by remember { mutableStateOf(Prefs.clientSecret) }
+    // 코드를 자동으로 찾으면 연결 버튼까지 자동으로 누른다
+    var autoConnect by remember { mutableStateOf(false) }
+    // Pages 자동 켜기가 끝나면 확인을 자동으로 시작한다
+    var pagesCheckTrigger by remember { mutableIntStateOf(0) }
 
     fun go(next: Int) {
         screen = next.coerceIn(0, TOTAL_SCREENS - 1)
@@ -171,6 +185,21 @@ fun WizardScreen(onDone: () -> Unit) {
             autofillJs = task.autofill,
             autofillHostContains = task.autofillHost,
             githubGoogleLogin = task.githubGoogleLogin,
+            githubAutoCommit = task.autoCommit,
+            githubAutoCreateRepo = task.autoCreateRepo,
+            githubPagesAuto = task.pagesAuto,
+            teslaAutoSubmit = task.teslaAutoSubmit,
+            onAutoDone = {
+                webTask = null
+                returnedFrom = -1
+                if (task.pagesAuto) {
+                    // 주소 켜기 완료: 돌아와서 확인까지 자동으로 시작
+                    returnedFrom = screen
+                    pagesCheckTrigger++
+                } else if (task.autoNext != null) {
+                    go(task.autoNext)
+                }
+            },
             pollJs = if (task.scrapeCodes) teslaCodesScrapeJs() else null,
             onPollResult = if (task.scrapeCodes) { raw ->
                 // evaluateJavascript 결과는 JSON 문자열을 감싼 형태라 한 번 풀어준다
@@ -181,6 +210,14 @@ fun WizardScreen(onDone: () -> Unit) {
                     val secret = obj.optString("secret").trim()
                     if (id.isNotEmpty()) { scrapedId = id; Prefs.clientId = id }
                     if (secret.isNotEmpty()) { scrapedSecret = secret; Prefs.clientSecret = secret }
+                    // 코드 두 개를 다 찾으면 웹 화면을 닫고 자동으로 이어간다.
+                    // 등록 화면(8)이면 연결 화면으로, 연결 화면(9)이면 연결까지 자동 실행.
+                    if (id.isNotEmpty() && secret.isNotEmpty()) {
+                        webTask = null
+                        returnedFrom = -1
+                        autoConnect = true
+                        if (screen == 8) go(9)
+                    }
                 }
             } else null,
             onGithubUsername = if (task.detectGithub) { name ->
@@ -303,7 +340,7 @@ fun WizardScreen(onDone: () -> Unit) {
                         // 가입 페이지의 큰 Google 버튼이 기존 구글 계정 로그인도 겸한다.
                         webTask = WebTask(
                             "GitHub 로그인하기",
-                            "구글 계정으로 로그인하세요.",
+                            "구글 계정만 골라주세요. 이것만 직접 눌러주세요.",
                             "https://github.com/signup",
                             detectGithub = true,
                             githubGoogleLogin = true
@@ -325,13 +362,15 @@ fun WizardScreen(onDone: () -> Unit) {
             // ------------------------------------------------ 3. 저장소 만들기
             3 -> {
                 StepHeader(4, TOTAL_SCREENS, "GitHub에 올리기", "")
-                Explain("GitHub 페이지가 열려요.\n아래쪽 초록색\nCreate repository 버튼을 누르세요.")
+                Explain("페이지가 열리면 앱이 자동으로 만들어요.\n잠깐만 기다리세요.")
                 Spacer(Modifier.height(16.dp))
                 OpenThenDone(
                     task = WebTask(
                         "GitHub에 올리기",
-                        "아래쪽 초록색 Create repository 버튼을 누르세요. 끝나면 왼쪽 위 닫기를 누르세요.",
-                        "https://github.com/new?name=$repo&visibility=public"
+                        "잠깐만 기다리세요. 자동으로 만들고 있어요.",
+                        "https://github.com/new?name=$repo&visibility=public",
+                        autoCreateRepo = repo,
+                        autoNext = 4
                     ),
                     next = 4
                 )
@@ -341,18 +380,31 @@ fun WizardScreen(onDone: () -> Unit) {
             4, 5, 6 -> {
                 val index = screen - 4
                 StepHeader(screen + 1, TOTAL_SCREENS, "파일 올리기 ${index + 1} / 3", "")
-                Explain("페이지가 열리면\n초록색 Commit changes 버튼만 누르세요.\n내용은 이미 채워져 있어요.")
+                Explain("페이지가 열리면 앱이 자동으로 올려요.\n잠깐만 기다리세요.")
                 Spacer(Modifier.height(16.dp))
+                // 내용이 비어 있으면 Commit changes 버튼이 비활성화되므로
+                // 세 파일 모두 반드시 비어 있지 않은 내용을 채운다.
+                val publicKey = remember(index) {
+                    Prefs.publicKeyPem.ifBlank {
+                        val pair = KeyManager.generate()
+                        Prefs.publicKeyPem = pair.publicKeyPem
+                        Prefs.privateKeyPem = pair.privateKeyPem
+                        Prefs.partnerRegistered = false
+                        pair.publicKeyPem
+                    }
+                }
                 val (filename, content) = when (index) {
-                    0 -> ".nojekyll" to ""
-                    1 -> ".well-known/appspecific/com.tesla.3p.public-key.pem" to Prefs.publicKeyPem
+                    0 -> ".nojekyll" to "drivelog\n"
+                    1 -> ".well-known/appspecific/com.tesla.3p.public-key.pem" to publicKey
                     else -> "auth/callback.html" to REDIRECT_HTML
                 }
                 OpenThenDone(
                     task = WebTask(
                         "파일 올리기 ${index + 1} / 3",
-                        "초록색 Commit changes 버튼만 누르세요. 끝나면 왼쪽 위 닫기를 누르세요.",
-                        fileUrl(filename, content)
+                        "잠깐만 기다리세요. 자동으로 올리고 있어요.",
+                        fileUrl(filename, content),
+                        autoCommit = true,
+                        autoNext = screen + 1
                     ),
                     next = screen + 1
                 )
@@ -363,6 +415,13 @@ fun WizardScreen(onDone: () -> Unit) {
                 StepHeader(8, TOTAL_SCREENS, "주소 켜기", "")
                 var checking by remember { mutableStateOf(false) }
                 var failed by remember { mutableStateOf(false) }
+                // Pages 자동 켜기가 끝나 돌아오면 확인까지 자동으로 시작
+                LaunchedEffect(pagesCheckTrigger) {
+                    if (pagesCheckTrigger > 0) {
+                        failed = false
+                        checking = true
+                    }
+                }
                 if (checking) {
                     Explain("확인하고 있어요…\n잠시만 기다려 주세요.")
                     Spacer(Modifier.height(24.dp))
@@ -377,10 +436,11 @@ fun WizardScreen(onDone: () -> Unit) {
                     SecondaryButton("주소 켜는 페이지 다시 열기") {
                         webTask = WebTask(
                             "주소 켜기",
-                            "잠깐만 기다리세요. 자동으로 켜고 있어요. 끝나면 왼쪽 위 닫기를 누르세요.",
+                            "잠깐만 기다리세요. 자동으로 켜고 있어요.",
                             "https://github.com/$user/$repo/settings/pages",
                             autofill = githubPagesAutoJs(),
-                            autofillHost = "github.com"
+                            autofillHost = "github.com",
+                            pagesAuto = true
                         )
                     }
                 } else if (returnedFrom == screen) {
@@ -390,22 +450,24 @@ fun WizardScreen(onDone: () -> Unit) {
                     SecondaryButton("다시 열기") {
                         webTask = WebTask(
                             "주소 켜기",
-                            "잠깐만 기다리세요. 자동으로 켜고 있어요. 끝나면 왼쪽 위 닫기를 누르세요.",
+                            "잠깐만 기다리세요. 자동으로 켜고 있어요.",
                             "https://github.com/$user/$repo/settings/pages",
                             autofill = githubPagesAutoJs(),
-                            autofillHost = "github.com"
+                            autofillHost = "github.com",
+                            pagesAuto = true
                         )
                     }
                 } else {
-                    Explain("페이지가 열리면 앱이 자동으로 켜요.\n잠깐 기다렸다가\n왼쪽 위 닫기를 누르세요.")
+                    Explain("페이지가 열리면 앱이 자동으로 켜요.\n잠깐만 기다리세요.")
                     Spacer(Modifier.height(16.dp))
                     PrimaryButton("👉 여기를 누르세요") {
                         webTask = WebTask(
                             "주소 켜기",
-                            "잠깐만 기다리세요. 자동으로 켜고 있어요. 끝나면 왼쪽 위 닫기를 누르세요.",
+                            "잠깐만 기다리세요. 자동으로 켜고 있어요.",
                             "https://github.com/$user/$repo/settings/pages",
                             autofill = githubPagesAutoJs(),
-                            autofillHost = "github.com"
+                            autofillHost = "github.com",
+                            pagesAuto = true
                         )
                     }
                 }
@@ -436,15 +498,16 @@ fun WizardScreen(onDone: () -> Unit) {
             // ------------------------------------------------ 8. 테슬라 등록
             8 -> {
                 StepHeader(9, TOTAL_SCREENS, "테슬라에 등록하기", "")
-                Explain("테슬라 페이지가 열려요.\n로그인만 하면 서식은 자동으로 채워져요.\n제출 버튼만 누르세요.")
+                Explain("테슬라 페이지가 열려요.\n로그인만 해주세요.\n서식과 제출은 앱이 자동으로 해요.")
                 Spacer(Modifier.height(16.dp))
                 OpenThenDone(
                     task = WebTask(
                         "테슬라에 등록하기",
-                        "로그인하고 제출 버튼만 누르세요. 끝나면 왼쪽 위 닫기를 누르세요.",
+                        "로그인만 해주세요. 이것만 직접 눌러주세요. 나머지는 자동으로 해요.",
                         "https://developer.tesla.com/",
                         autofill = teslaDevAutofillJs(Prefs.domain),
-                        scrapeCodes = true
+                        scrapeCodes = true,
+                        teslaAutoSubmit = true
                     ),
                     next = 9
                 )
@@ -497,6 +560,13 @@ fun WizardScreen(onDone: () -> Unit) {
                     }
                 }
 
+                // 코드를 자동으로 찾았으면 연결 버튼까지 자동으로 누른다
+                LaunchedEffect(autoConnect, foundBoth) {
+                    if (autoConnect && foundBoth && !busy) {
+                        autoConnect = false
+                        connect()
+                    }
+                }
                 if (busy) {
                     Explain("연결하고 있어요…\n잠시만 기다려 주세요.")
                     Spacer(Modifier.height(24.dp))
@@ -515,7 +585,7 @@ fun WizardScreen(onDone: () -> Unit) {
                     ) {
                         webTask = WebTask(
                             "연결하기",
-                            "잠깐만 기다리세요. 코드를 자동으로 찾고 있어요. 끝나면 왼쪽 위 닫기를 누르세요.",
+                            "잠깐만 기다리세요. 코드를 자동으로 찾고 있어요.",
                             "https://developer.tesla.com/",
                             scrapeCodes = true
                         )
@@ -560,7 +630,7 @@ fun WizardScreen(onDone: () -> Unit) {
             // ------------------------------------------------ 10. 테슬라 로그인
             10 -> {
                 StepHeader(11, TOTAL_SCREENS, "테슬라 로그인하기", "")
-                Explain("테슬라 로그인 페이지가 열려요.\n로그인만 하세요.")
+                Explain("테슬라 로그인 페이지가 열려요.\n로그인하고 허용만 눌러주세요.\n이것만 직접 눌러주세요.")
                 Spacer(Modifier.height(16.dp))
                 if (busy) {
                     CircularProgressIndicator(modifier = Modifier.size(56.dp))
@@ -582,7 +652,7 @@ fun WizardScreen(onDone: () -> Unit) {
                             .toString()
                         webTask = WebTask(
                             "테슬라 로그인하기",
-                            "로그인하고 허용 버튼을 누르세요.",
+                            "로그인하고 허용 버튼만 눌러주세요. 이것만 직접 눌러주세요.",
                             url
                         )
                     }
