@@ -67,7 +67,7 @@ fun WebGuideScreen(
     // 예: 테슬라 등록 후 화면에 나온 코드를 사용자가 복사하지 않아도 앱이 직접 읽는다.
     pollJs: String? = null,
     onPollResult: ((String) -> Unit)? = null,
-    // true면 github.com/login·/signup에서 Google 로그인 버튼을 찾아
+    // true면 github.com/signup에서 Google 로그인 버튼을 찾아
     // 화면에 보이게 스크롤+강조하고 자동으로 눌러준다.
     // (구글 계정으로 만든 GitHub 계정은 비밀번호 로그인이 안 된다)
     githubGoogleLogin: Boolean = false,
@@ -147,12 +147,28 @@ fun WebGuideScreen(
                             onClose()
                             return true
                         }
+                        // 비밀번호 폼이 있는 GitHub 로그인 페이지는 보여주지 않는다.
+                        // 가입 페이지의 큰 Google 버튼이 기존 구글 계정 로그인도 겸하므로
+                        // 로그인 페이지로 가려는 이동은 가입 페이지로 돌린다.
+                        // (비밀번호 재설정 흐름은 githubGoogleLogin이 꺼져 있어 영향 없음)
+                        if (githubGoogleLogin && uri.host == "github.com" &&
+                            uri.path == "/login"
+                        ) {
+                            view?.loadUrl("https://github.com/signup")
+                            return true
+                        }
                         return false
                     }
 
                     override fun onPageStarted(view: WebView?, pageUrl: String?, favicon: Bitmap?) {
                         loading = true
                         if (pageUrl != null) currentUrl = pageUrl
+                        // 서버 리다이렉트로 로그인 페이지에 도착한 경우도 가입 페이지로 돌린다
+                        if (githubGoogleLogin && pageUrl != null &&
+                            Uri.parse(pageUrl).let { it.host == "github.com" && it.path == "/login" }
+                        ) {
+                            view?.loadUrl("https://github.com/signup")
+                        }
                     }
 
                     override fun onPageFinished(view: WebView?, pageUrl: String?) {
@@ -183,7 +199,7 @@ fun WebGuideScreen(
                 }
             }
         }
-        // GitHub 로그인/가입 페이지에서 Google 버튼을 찾아 자동으로 눌러준다.
+        // GitHub 가입 페이지에서 Google 버튼을 찾아 자동으로 눌러준다.
         // 버튼은 비밀번호 폼 아래에 있어 모바일 화면 밖에 있는 경우가 많다.
         if (githubGoogleLogin) {
             LaunchedEffect(Unit) {
@@ -239,7 +255,7 @@ private val GITHUB_USERNAME_REGEX =
     Regex("^[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?$")
 
 /**
- * github.com/login·/signup에서 Google 로그인 버튼을 찾아
+ * github.com/signup에서 Google 로그인 버튼을 찾아
  * 화면 가운데로 스크롤하고 굵게 강조한 뒤 0.8초 뒤 자동으로 누른다.
  * 구글 계정으로 만든 계정은 비밀번호 로그인이 안 되고,
  * Google 버튼은 폼 아래쪽이라 모바일에서는 화면 밖에 숨어 있다.

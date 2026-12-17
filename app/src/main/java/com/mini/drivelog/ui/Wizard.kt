@@ -299,10 +299,12 @@ fun WizardScreen(onDone: () -> Unit) {
                     PrimaryButton(
                         if (returnedFrom == screen) "👉 다시 열기" else "👉 GitHub 열기"
                     ) {
+                        // 비밀번호 폼이 있는 로그인 페이지는 아예 보여주지 않는다.
+                        // 가입 페이지의 큰 Google 버튼이 기존 구글 계정 로그인도 겸한다.
                         webTask = WebTask(
                             "GitHub 로그인하기",
                             "구글 계정으로 로그인하세요.",
-                            "https://github.com/login",
+                            "https://github.com/signup",
                             detectGithub = true,
                             githubGoogleLogin = true
                         )
@@ -314,15 +316,6 @@ fun WizardScreen(onDone: () -> Unit) {
                             "이메일을 적고 보내면 메일이 와요. 메일 속 링크를 눌러 새 비밀번호를 만드세요.",
                             "https://github.com/password_reset",
                             detectGithub = true
-                        )
-                    }
-                    SecondaryButton("GitHub 계정이 없어요") {
-                        webTask = WebTask(
-                            "GitHub 가입하기",
-                            "구글 계정으로 가입하세요.",
-                            "https://github.com/signup",
-                            detectGithub = true,
-                            githubGoogleLogin = true
                         )
                     }
                     SecondaryButton("이름을 직접 적을게요") { manualInput = true }
