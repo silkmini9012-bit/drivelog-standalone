@@ -411,18 +411,27 @@ fun WizardScreen(onDone: () -> Unit) {
             cb.state != Prefs.oauthState -> error = "로그인이 안 됐어요. 다시 눌러서 로그인해 주세요."
             else -> {
                 busy = true
+                error = ""
+                val code = cb.code
+                // 주의: 이 LaunchedEffect는 consume()로 callback이 바뀌는 순간 취소된다.
+                // 그래서 토큰 교환은 화면 수명과 묶인 scope에서 따로 실행한다.
+                // (이전 버그: "The coroutine scope left the composition"으로 교환이 매번 중단됨)
+                scope.launch {
                 try {
                     TeslaApi.exchangeCode(
-                        code = cb.code,
+                        code = code,
                         redirectUri = "https://${Prefs.domain}/auth/callback.html"
                     )
                     go(11)
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
                 } catch (e: Exception) {
                     // 테슬라가 돌려준 실제 이유를 그대로 보여준다 (짐작하지 않게)
                     val why = (e.message ?: e.javaClass.simpleName).take(200)
                     error = "연결이 안 됐어요.\n테슬라 답변: $why\n\n비밀 코드를 잘못 읽었을 수 있어요.\n아래 '테슬라 코드 다시 읽기'를 눌러주세요."
                 } finally {
                     busy = false
+                }
                 }
             }
         }

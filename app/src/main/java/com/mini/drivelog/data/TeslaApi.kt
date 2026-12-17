@@ -45,6 +45,9 @@ data class VehicleSnapshot(
 object TeslaApi {
     const val FLEET_BASE = "https://fleet-api.prd.na.vn.cloud.tesla.com"
     const val AUTH_BASE = "https://fleet-auth.prd.vn.cloud.tesla.com"
+    // 자동 테스트에서 가짜 테슬라 서버로 바꾸기 위한 주소 (평소에는 위 실제 주소)
+    @Volatile var fleetBase: String = FLEET_BASE
+    @Volatile var authBase: String = AUTH_BASE
     const val SCOPES = "openid offline_access vehicle_device_data vehicle_location"
 
     private val client = OkHttpClient.Builder()
@@ -67,7 +70,7 @@ object TeslaApi {
             .add("scope", "openid")
             .add("audience", FLEET_BASE)
             .build()
-        val json = postForm("$AUTH_BASE/oauth2/v3/token", body, bearer = null)
+        val json = postForm("$authBase/oauth2/v3/token", body, bearer = null)
         return json.optString("access_token").ifEmpty {
             throw TeslaApiException(0, "파트너 토큰 응답에 access_token이 없습니다: $json")
         }
@@ -77,7 +80,7 @@ object TeslaApi {
     suspend fun registerPartner(partnerToken: String, domain: String): JSONObject {
         val payload = JSONObject().put("domain", domain).toString()
         val request = Request.Builder()
-            .url("$FLEET_BASE/api/1/partner_accounts")
+            .url("$fleetBase/api/1/partner_accounts")
             .header("Authorization", "Bearer $partnerToken")
             .post(payload.toRequestBody("application/json".toMediaType()))
             .build()
@@ -94,7 +97,7 @@ object TeslaApi {
             .add("redirect_uri", redirectUri)
             .add("audience", FLEET_BASE)
             .build()
-        val json = postForm("$AUTH_BASE/oauth2/v3/token", body, bearer = null)
+        val json = postForm("$authBase/oauth2/v3/token", body, bearer = null)
         saveTokens(json)
     }
 
@@ -108,7 +111,7 @@ object TeslaApi {
             .add("client_secret", Prefs.clientSecret)
             .add("refresh_token", refresh)
             .build()
-        val json = postForm("$AUTH_BASE/oauth2/v3/token", body, bearer = null)
+        val json = postForm("$authBase/oauth2/v3/token", body, bearer = null)
         saveTokens(json)
     }
 
@@ -136,7 +139,7 @@ object TeslaApi {
     // ------------------------------------------------------------------
 
     suspend fun listVehicles(): List<VehicleInfo> {
-        val json = getJson("$FLEET_BASE/api/1/vehicles")
+        val json = getJson("$fleetBase/api/1/vehicles")
         val arr = json.optJSONArray("response") ?: return emptyList()
         val result = mutableListOf<VehicleInfo>()
         for (i in 0 until arr.length()) {
@@ -158,7 +161,7 @@ object TeslaApi {
      * 차가 자고 있으면 408 TeslaApiException이 던져진다.
      */
     suspend fun vehicleData(vin: String): VehicleSnapshot {
-        val url = "$FLEET_BASE/api/1/vehicles/$vin/vehicle_data" +
+        val url = "$fleetBase/api/1/vehicles/$vin/vehicle_data" +
             "?endpoints=drive_state;charge_state;vehicle_state;location_data"
         val json = getJson(url)
         val r = json.optJSONObject("response")
