@@ -43,6 +43,11 @@ object Prefs {
         get() = plain.getString("domain", "") ?: ""
         set(v) = plain.edit().putString("domain", v.trim().lowercase()).apply()
 
+    /** 폰에서 고른 구글 계정 이메일. 구글 로그인 칸 자동 채우기에만 쓴다. */
+    var googleEmail: String
+        get() = plain.getString("google_email", "") ?: ""
+        set(v) = plain.edit().putString("google_email", v.trim()).apply()
+
     var partnerRegistered: Boolean
         get() = plain.getBoolean("partner_registered", false)
         set(v) = plain.edit().putBoolean("partner_registered", v).apply()

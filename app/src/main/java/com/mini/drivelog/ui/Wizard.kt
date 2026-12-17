@@ -1,6 +1,12 @@
 package com.mini.drivelog.ui
 
+import android.Manifest
+import android.accounts.AccountManager
+import android.content.pm.PackageManager
 import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -77,6 +83,8 @@ private data class WebTask(
     val detectGithub: Boolean = false,
     // true면 GitHub 로그인/가입 페이지에서 Google 버튼을 자동으로 눌러준다
     val githubGoogleLogin: Boolean = false,
+    // 폰에서 고른 구글 계정 이메일 (구글 로그인 칸 자동 채우기)
+    val googleEmail: String = "",
     // true면 페이지에 나온 테슬라 코드 두 개를 앱이 자동으로 읽는다 (복사 불필요)
     val scrapeCodes: Boolean = false,
     // true면 Commit changes를 자동으로 눌러준다 (다이얼로그 확인까지)
@@ -185,6 +193,7 @@ fun WizardScreen(onDone: () -> Unit) {
             autofillJs = task.autofill,
             autofillHostContains = task.autofillHost,
             githubGoogleLogin = task.githubGoogleLogin,
+            googleEmail = task.googleEmail,
             githubAutoCommit = task.autoCommit,
             githubAutoCreateRepo = task.autoCreateRepo,
             githubPagesAuto = task.pagesAuto,
@@ -331,31 +340,93 @@ fun WizardScreen(onDone: () -> Unit) {
                     }
                     SecondaryButton("로그인으로 자동으로 찾기") { manualInput = false }
                 } else {
-                    Explain("버튼을 누르면 GitHub 페이지가 열려요.\n구글 계정으로 로그인하면 돼요.\n로그인만 하면 이름은 자동으로 알아내요.")
-                    Spacer(Modifier.height(16.dp))
-                    PrimaryButton(
-                        if (returnedFrom == screen) "👉 다시 열기" else "👉 GitHub 열기"
-                    ) {
+                    // 폰에 등록된 구글 계정을 먼저 고르게 한다.
+                    // WebView는 크롬 프로필을 불러올 수 없어서, 고른 이메일을
+                    // 구글 로그인 칸에 자동으로 채워주는 방식이다.
+                    var accountChoices by remember { mutableStateOf<List<String>?>(null) }
+
+                    fun openGithub(email: String) {
+                        if (email.isNotEmpty()) Prefs.googleEmail = email
                         // 비밀번호 폼이 있는 로그인 페이지는 아예 보여주지 않는다.
                         // 가입 페이지의 큰 Google 버튼이 기존 구글 계정 로그인도 겸한다.
                         webTask = WebTask(
                             "GitHub 로그인하기",
-                            "구글 계정만 골라주세요. 이것만 직접 눌러주세요.",
+                            "구글 계정만 골라주세요",
                             "https://github.com/signup",
                             detectGithub = true,
-                            githubGoogleLogin = true
+                            githubGoogleLogin = true,
+                            googleEmail = email
                         )
                     }
+
+                    fun pickGoogleAccount() {
+                        if (Prefs.googleEmail.isNotEmpty()) {
+                            openGithub(Prefs.googleEmail)
+                            return
+                        }
+                        val accounts = runCatching {
+                            AccountManager.get(context)
+                                .getAccountsByType("com.google")
+                                .map { it.name }
+                                .distinct()
+                        }.getOrDefault(emptyList())
+                        when {
+                            accounts.size == 1 -> openGithub(accounts[0])
+                            accounts.size > 1 -> accountChoices = accounts
+                            else -> openGithub("")
+                        }
+                    }
+
+                    val accountsPermissionLauncher = rememberLauncherForActivityResult(
+                        ActivityResultContracts.RequestPermission()
+                    ) { granted ->
+                        // 거부해도 그냥 진행한다 (이메일은 직접 입력)
+                        if (granted) pickGoogleAccount() else openGithub("")
+                    }
+
+                    val choices = accountChoices
+                    if (choices != null) {
+                        Explain("내 구글 계정을 골라주세요.")
+                        Spacer(Modifier.height(16.dp))
+                        choices.forEach { email ->
+                            PrimaryButton("👉 $email") {
+                                accountChoices = null
+                                openGithub(email)
+                            }
+                            Spacer(Modifier.height(12.dp))
+                        }
+                        SecondaryButton("다른 계정으로 로그인할게요") {
+                            accountChoices = null
+                            openGithub("")
+                        }
+                    } else {
+                        Explain("버튼을 누르면 GitHub 페이지가 열려요.\n구글 계정으로 로그인하면 돼요.\n로그인만 하면 이름은 자동으로 알아내요.")
+                        Spacer(Modifier.height(16.dp))
+                        PrimaryButton(
+                            if (returnedFrom == screen) "👉 다시 열기" else "👉 GitHub 열기"
+                        ) {
+                            val granted = ContextCompat.checkSelfPermission(
+                                context, Manifest.permission.GET_ACCOUNTS
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (granted || Prefs.googleEmail.isNotEmpty()) {
+                                pickGoogleAccount()
+                            } else {
+                                accountsPermissionLauncher.launch(Manifest.permission.GET_ACCOUNTS)
+                            }
+                        }
+                    }
+                    if (choices == null) {
                     Spacer(Modifier.height(12.dp))
                     SecondaryButton("비밀번호를 모르겠어요") {
                         webTask = WebTask(
                             "비밀번호 새로 만들기",
-                            "이메일을 적고 보내면 메일이 와요. 메일 속 링크를 눌러 새 비밀번호를 만드세요.",
+                            "메일 속 링크로 새 비밀번호를 만드세요",
                             "https://github.com/password_reset",
                             detectGithub = true
                         )
                     }
                     SecondaryButton("이름을 직접 적을게요") { manualInput = true }
+                    }
                 }
             }
 
@@ -367,7 +438,7 @@ fun WizardScreen(onDone: () -> Unit) {
                 OpenThenDone(
                     task = WebTask(
                         "GitHub에 올리기",
-                        "잠깐만 기다리세요. 자동으로 만들고 있어요.",
+                        "자동으로 만들고 있어요…",
                         "https://github.com/new?name=$repo&visibility=public",
                         autoCreateRepo = repo,
                         autoNext = 4
@@ -401,7 +472,7 @@ fun WizardScreen(onDone: () -> Unit) {
                 OpenThenDone(
                     task = WebTask(
                         "파일 올리기 ${index + 1} / 3",
-                        "잠깐만 기다리세요. 자동으로 올리고 있어요.",
+                        "자동으로 올리고 있어요…",
                         fileUrl(filename, content),
                         autoCommit = true,
                         autoNext = screen + 1
@@ -436,7 +507,7 @@ fun WizardScreen(onDone: () -> Unit) {
                     SecondaryButton("주소 켜는 페이지 다시 열기") {
                         webTask = WebTask(
                             "주소 켜기",
-                            "잠깐만 기다리세요. 자동으로 켜고 있어요.",
+                            "자동으로 켜고 있어요…",
                             "https://github.com/$user/$repo/settings/pages",
                             autofill = githubPagesAutoJs(),
                             autofillHost = "github.com",
@@ -450,7 +521,7 @@ fun WizardScreen(onDone: () -> Unit) {
                     SecondaryButton("다시 열기") {
                         webTask = WebTask(
                             "주소 켜기",
-                            "잠깐만 기다리세요. 자동으로 켜고 있어요.",
+                            "자동으로 켜고 있어요…",
                             "https://github.com/$user/$repo/settings/pages",
                             autofill = githubPagesAutoJs(),
                             autofillHost = "github.com",
@@ -463,7 +534,7 @@ fun WizardScreen(onDone: () -> Unit) {
                     PrimaryButton("👉 여기를 누르세요") {
                         webTask = WebTask(
                             "주소 켜기",
-                            "잠깐만 기다리세요. 자동으로 켜고 있어요.",
+                            "자동으로 켜고 있어요…",
                             "https://github.com/$user/$repo/settings/pages",
                             autofill = githubPagesAutoJs(),
                             autofillHost = "github.com",
@@ -503,7 +574,7 @@ fun WizardScreen(onDone: () -> Unit) {
                 OpenThenDone(
                     task = WebTask(
                         "테슬라에 등록하기",
-                        "로그인만 해주세요. 이것만 직접 눌러주세요. 나머지는 자동으로 해요.",
+                        "로그인만 해주세요",
                         "https://developer.tesla.com/",
                         autofill = teslaDevAutofillJs(Prefs.domain),
                         scrapeCodes = true,
@@ -585,7 +656,7 @@ fun WizardScreen(onDone: () -> Unit) {
                     ) {
                         webTask = WebTask(
                             "연결하기",
-                            "잠깐만 기다리세요. 코드를 자동으로 찾고 있어요.",
+                            "코드를 자동으로 찾고 있어요…",
                             "https://developer.tesla.com/",
                             scrapeCodes = true
                         )
@@ -652,7 +723,7 @@ fun WizardScreen(onDone: () -> Unit) {
                             .toString()
                         webTask = WebTask(
                             "테슬라 로그인하기",
-                            "로그인하고 허용 버튼만 눌러주세요. 이것만 직접 눌러주세요.",
+                            "로그인하고 허용만 눌러주세요",
                             url
                         )
                     }

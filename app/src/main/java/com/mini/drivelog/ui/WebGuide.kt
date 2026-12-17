@@ -38,6 +38,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -71,6 +72,8 @@ fun WebGuideScreen(
     // 화면에 보이게 스크롤+강조하고 자동으로 눌러준다.
     // (구글 계정으로 만든 GitHub 계정은 비밀번호 로그인이 안 된다)
     githubGoogleLogin: Boolean = false,
+    // 폰에서 고른 구글 계정 이메일. 구글 로그인 페이지에서 자동으로 채우고 다음을 누른다.
+    googleEmail: String = "",
     // true면 GitHub 파일 편집 페이지에서 Commit changes를 자동으로 눌러준다
     // (다이얼로그 확인 버튼까지). 커밋 후 편집 페이지를 벗어나면 onAutoDone 호출.
     githubAutoCommit: Boolean = false,
@@ -117,26 +120,28 @@ fun WebGuideScreen(
 
     Column(modifier = Modifier.fillMaxSize().background(MaterialTheme.colorScheme.background)) {
         // ---- 단계 안내 바 ----
+        // 안내 바는 한 줄 고정. 길면 말줄임 처리해 페이지와 겹치지 않는다.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .height(56.dp)
                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f))
-                .padding(horizontal = 8.dp, vertical = 10.dp),
+                .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            TextButton(onClick = onClose, modifier = Modifier.height(56.dp)) {
+            TextButton(onClick = onClose, modifier = Modifier.height(48.dp)) {
                 Icon(Icons.Default.Close, contentDescription = null)
-                Text(" 닫기", fontWeight = FontWeight.Bold, fontSize = 19.sp)
+                Text(" 닫기", fontWeight = FontWeight.Bold, fontSize = 16.sp, maxLines = 1)
             }
-            Column(modifier = Modifier.weight(1f)) {
-                Text(title, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                Text(
-                    guideText,
-                    fontSize = 19.sp,
-                    lineHeight = 26.sp,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f)
-                )
-            }
+            Text(
+                guideText,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.9f),
+                modifier = Modifier.weight(1f).padding(horizontal = 4.dp)
+            )
             IconButton(onClick = { openUrl(context, currentUrl) }) {
                 Icon(Icons.Default.OpenInBrowser, contentDescription = "외부 브라우저로 열기")
             }
@@ -223,9 +228,28 @@ fun WebGuideScreen(
         if (githubGoogleLogin) {
             LaunchedEffect(Unit) {
                 var notFoundCount = 0
+                var emailFilled = false
                 while (!usernameFound) {
                     delay(1200)
                     val page = currentUrl
+                    // 구글 로그인 페이지: 고른 계정 이메일을 자동으로 채우고 다음을 누른다.
+                    // 사용자는 비밀번호/패스키만 입력하면 된다 (본인 인증).
+                    if (page.contains("accounts.google.com")) {
+                        if (googleEmail.isNotEmpty() && !emailFilled) {
+                            webView.evaluateJavascript(googleEmailFillJs(googleEmail)) { result ->
+                                when (result?.trim()?.trim('"').orEmpty()) {
+                                    "filled" -> {
+                                        emailFilled = true
+                                        guideText = "비밀번호만 입력하세요"
+                                    }
+                                    "chooser" -> guideText = "구글 계정만 골라주세요"
+                                }
+                            }
+                        } else if (!emailFilled) {
+                            guideText = "구글 계정만 골라주세요"
+                        }
+                        continue
+                    }
                     val isGithubAuthPage = page.contains("github.com/login") ||
                         page.contains("github.com/signup")
                     if (!isGithubAuthPage) continue
@@ -234,13 +258,13 @@ fun WebGuideScreen(
                         when (status) {
                             "clicked", "found" -> {
                                 notFoundCount = 0
-                                guideText = "구글 계정만 골라주세요. 이것만 직접 눌러주세요."
+                                guideText = "구글 계정만 골라주세요"
                             }
                             "notfound" -> {
                                 notFoundCount++
                                 // 몇 번 찾아도 없으면 직접 누르라고 안내한다
                                 if (notFoundCount >= 4) {
-                                    guideText = "아래로 내려서 Google 버튼을 누르세요."
+                                    guideText = "Google 버튼을 눌러주세요"
                                 }
                             }
                         }
@@ -264,7 +288,7 @@ fun WebGuideScreen(
                             val status = result?.trim()?.trim('"').orEmpty()
                             if (status == "clicked" || status == "dialog") {
                                 commitClicked = true
-                                guideText = "잠깐만 기다리세요. 자동으로 올리고 있어요."
+                                guideText = "자동으로 올리고 있어요…"
                             }
                         }
                     } else if (commitClicked && page.contains("github.com/")) {
@@ -294,7 +318,7 @@ fun WebGuideScreen(
                             when (status) {
                                 "exists" -> fireAutoDone()
                                 "clicked" ->
-                                    guideText = "잠깐만 기다리세요. 자동으로 만들고 있어요."
+                                    guideText = "자동으로 만들고 있어요…"
                             }
                         }
                     }
@@ -311,7 +335,7 @@ fun WebGuideScreen(
                     webView.evaluateJavascript(GITHUB_PAGES_DONE_JS) { result ->
                         val status = result?.trim()?.trim('"').orEmpty()
                         if (status == "done") {
-                            guideText = "다 켰어요. 잠깐만 기다리세요."
+                            guideText = "다 켰어요…"
                             // Save 클릭 직후 새로고침될 수 있어 두 번 확인하고 닫는다
                             if (++doneCount >= 2) fireAutoDone()
                         } else {
@@ -334,9 +358,9 @@ fun WebGuideScreen(
                     webView.evaluateJavascript(TESLA_SUBMIT_JS) { result ->
                         val status = result?.trim()?.trim('"').orEmpty()
                         guideText = when (status) {
-                            "login" -> "로그인만 해주세요. 이것만 직접 눌러주세요."
-                            "empty" -> "빈 칸이 있어요. 그것만 적어주세요."
-                            "submitted" -> "제출했어요. 잠깐만 기다리세요."
+                            "login" -> "로그인만 해주세요"
+                            "empty" -> "빈 칸만 적어주세요"
+                            "submitted" -> "제출했어요…"
                             else -> guideText
                         }
                     }
@@ -784,3 +808,55 @@ private const val TESLA_SUBMIT_JS = """
   return 'submitted';
 })();
 """
+
+/**
+ * 구글 로그인 페이지에서 이메일 칸을 자동으로 채우고 다음 버튼을 누른다.
+ * WebView는 크롬 쿠키를 공유할 수 없어 계정 선택 화면이 안 뜨는 경우가 많다.
+ * 폰에 등록된 계정 이메일을 대신 넣어주면 사용자는 비밀번호만 입력하면 된다.
+ * 반환값: "filled"(채우고 다음 눌렀음) / "chooser"(계정 목록 화면) / "waiting"
+ */
+fun googleEmailFillJs(email: String): String {
+  val quoted = JSONObject.quote(email)
+  return """
+  (function() {
+    if (window.__dlEmailFilled) return 'filled';
+    function visible(el) {
+      if (!el) return false;
+      var r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    }
+    var field = document.querySelector('#identifierId') ||
+                document.querySelector('input[type=email]') ||
+                document.querySelector('input[name=identifier]');
+    if (!visible(field)) {
+      // 계정 목록이 보이는 화면이면 사용자가 고르기만 하면 된다
+      if (document.querySelector('[data-email]') ||
+          /@/.test(document.body ? document.body.innerText : '')) {
+        return 'chooser';
+      }
+      return 'waiting';
+    }
+    var email = $quoted;
+    if (field.value !== email) {
+      var setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype, 'value').set;
+      setter.call(field, email);
+      field.dispatchEvent(new Event('input', {bubbles: true}));
+      field.dispatchEvent(new Event('change', {bubbles: true}));
+    }
+    var btn = document.querySelector('#identifierNext button') ||
+              document.querySelector('#identifierNext');
+    if (!btn) {
+      var btns = document.querySelectorAll('button');
+      for (var i = 0; i < btns.length; i++) {
+        var t = (btns[i].innerText || '').trim();
+        if ((t === '다음' || t === 'Next') && visible(btns[i])) { btn = btns[i]; break; }
+      }
+    }
+    if (!btn) return 'waiting';
+    window.__dlEmailFilled = true;
+    setTimeout(function() { btn.click(); }, 500);
+    return 'filled';
+  })();
+  """.trimIndent()
+}
