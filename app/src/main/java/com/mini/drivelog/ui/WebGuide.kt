@@ -641,40 +641,48 @@ fun WebGuideScreen(
                             "loading" -> "잠시만 기다려 주세요…" to false
                             else -> "" to false
                         }
-                        bigText = text
-                        bigHandsOn = handsOn
+                        if (!(kind == "other" && currentUrl.contains("/dashboard"))) {
+                            bigText = text
+                            bigHandsOn = handsOn
+                        }
                     }
                 }
             }
         }
-        // 내 앱 찾아 열기 → Client ID/Secret 화면까지 이동.
+        // 테슬라 "내 앱" 화면: 화면마다 어디를 누를지 크게 안내 + 안전한 이동은 앱이 대신.
         // 목록에 내 앱이 없을 때(처음 사용자)만 새로 만드는 화면으로 보낸다.
         if (teslaAppName != null) {
             LaunchedEffect(Unit) {
                 var noneCount = 0
                 var requestOpened = false
-                val navJs = teslaNavJs(teslaAppName)
+                val dashJs = teslaDashJs(teslaAppName, com.mini.drivelog.data.Prefs.domain)
                 while (!autoDoneFired) {
-                    delay(1500)
-                    if (!currentUrl.contains("developer.tesla.com")) continue
-                    webView.evaluateJavascript(navJs) { result ->
-                        when (result?.trim()?.trim('"').orEmpty()) {
-                            "opened", "tab" -> {
-                                noneCount = 0
-                                guideText = "내 앱 정보를 열고 있어요…"
-                            }
-                            "revealed", "details" -> {
-                                noneCount = 0
-                                guideText = "코드를 읽고 있어요…"
-                            }
+                    delay(1200)
+                    if (!currentUrl.contains("developer.tesla.com/dashboard")) continue
+                    webView.evaluateJavascript(dashJs) { result ->
+                        val kind = result?.trim()?.trim('"').orEmpty()
+                        if (kind != "none") noneCount = 0
+                        val (text, handsOn) = when (kind) {
+                            "dash-list" -> "'$teslaAppName' 상자 안의\n노란 테두리 '세부내역 확인'을 누르세요" to true
+                            "dash-tab" -> "화면 위쪽의 노란 테두리\n'자격 증명 및 API'를 누르세요" to true
+                            "dash-fix" -> "앱 설정에 주소가 빠져 있어요.\n노란 테두리 '수정하기'를 누르세요" to true
+                            "dash-edit" -> "주소는 앱이 노란 칸에 넣었어요.\n노란 테두리 '저장' 버튼을 누르세요" to true
+                            "dash-eye" -> "'Client Secrets' 아래 점(•••) 오른쪽\n노란 테두리 눈 모양을 누르세요" to true
+                            "dash-ready" -> "다 됐어요! 앱이 코드를 읽고\n다음으로 넘어가요…" to false
                             "none" -> {
                                 if (++noneCount >= 3 && teslaAutoSubmit && !requestOpened) {
                                     requestOpened = true
-                                    guideText = "새 앱을 만들러 가요…"
                                     webView.loadUrl("https://developer.tesla.com/request")
                                 }
+                                (if (teslaAutoSubmit) "새 앱을 만들러 가요…"
+                                else "아직 앱이 없어요. 앱으로 돌아가\n'테슬라에 등록하기'부터 해주세요") to !teslaAutoSubmit
                             }
-                            else -> noneCount = 0
+                            else -> null to false
+                        }
+                        if (text != null) {
+                            bigText = text
+                            bigHandsOn = handsOn
+                            guideText = "화면 위 노란 안내를 따라 해주세요"
                         }
                     }
                 }
@@ -996,12 +1004,15 @@ private const val GITHUB_PAGES_TARGET_JS = """
  * 사용자가 복사-붙여넣기를 하지 않아도 앱이 직접 찾는다.
  * 결과는 JSON 문자열: {"id":"...","secret":"..."} (못 찾으면 빈 문자열)
  */
-fun teslaCodesScrapeJs(appName: String? = null): String = """
+fun teslaCodesScrapeJs(appName: String? = null, domain: String? = null): String = """
 (function() {
   var text = document.body ? document.body.innerText : '';
   // 다른 앱(예: 원래 쓰던 앱) 화면의 코드를 잘못 읽지 않게, 내 앱 이름이 보일 때만 읽는다
   var mustName = ${JSONObject.quote(appName ?: "")};
   if (mustName && text.toLowerCase().indexOf(mustName.toLowerCase()) < 0) return JSON.stringify({id: '', secret: ''});
+  // 앱 설정에 내 주소가 들어간 뒤에만 넘어간다 (주소가 빠지면 다음 단계가 실패한다)
+  var mustDomain = ${JSONObject.quote(domain ?: "")};
+  if (mustDomain && text.toLowerCase().indexOf(mustDomain.toLowerCase()) < 0) return JSON.stringify({id: '', secret: ''});
   var inputs = document.querySelectorAll('input:not([type=password]), textarea');
   var values = [];
   for (var i = 0; i < inputs.length; i++) {
@@ -1450,59 +1461,164 @@ fun teslaAppName(domain: String): String {
 }
 
 /**
- * 개발자 대시보드에서 내 앱을 찾아 Client ID/Secret 화면까지 이동한다.
- * 반환: opened(앱 세부내역 누름) / tab(자격 증명 탭 누름) / revealed(Secret 보기 누름) /
- *       details(코드 화면) / none(목록에 내 앱 없음) / wait
+ * 테슬라 개발자 "내 앱" 화면 안내 + 안전한 자동 이동.
+ * - 목록: 내 앱 상자의 '세부내역 확인'을 노랗게 표시하고 눌러준다
+ * - 앱 정보: '자격 증명 및 API' 탭으로, 주소/방식이 빠졌으면 '수정하기'로
+ * - 수정 화면: 주소 칸을 채우고 '저장'을 노랗게 표시 (저장은 사람이 누른다)
+ * - 비밀 코드가 점(•••)으로 가려져 있으면 눈 모양을 눌러 보이게 한다
+ * 'Generate Secret'(새 비밀 코드 만들기)은 절대 누르지 않는다.
+ * 반환: none / dash-list / dash-tab / dash-fix / dash-edit / dash-eye / dash-ready / wait
  */
-fun teslaNavJs(appName: String): String = """
+fun teslaDashJs(appName: String, domain: String): String = """
 (function() {
   var name = ${JSONObject.quote(appName.lowercase())};
+  var domain = ${JSONObject.quote(domain.lowercase())};
+  var origin = 'https://' + domain;
+  var redirect = origin + '/auth/callback.html';
   function vis(e) { var r = e.getBoundingClientRect(); return r.width > 0 && r.height > 0; }
   function q(sel) { return Array.prototype.filter.call(document.querySelectorAll(sel), vis); }
-  if (!document.body) return 'wait';
-  var text = (document.body.innerText || '').toLowerCase();
-  var path = location.pathname;
-  if (path.indexOf('/dashboard') !== 0) return 'wait';
-  var btns = q('button, a, [role=tab], [role=button]');
-  var hasName = text.indexOf(name) >= 0;
   function label(b) {
-    return ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.title || '')).toLowerCase();
+    return ((b.innerText || '') + ' ' + (b.getAttribute('aria-label') || '') + ' ' + (b.title || '')).toLowerCase().trim();
   }
-  if (hasName && /client\s*id|클라이언트\s*id/.test(text)) {
-    if (!window.__dlRevealed) {
-      var eye = btns.filter(function(b) { return /reveal|show secret|비밀 ?보기|표시|👁/.test(label(b)); });
-      if (eye.length) { window.__dlRevealed = 1; eye.forEach(function(e) { e.click(); }); return 'revealed'; }
-    }
-    return 'details';
+  function hl(e) {
+    if (!e) return;
+    e.style.outline = '5px solid #FFD43B';
+    e.style.outlineOffset = '3px';
+    e.style.borderRadius = '8px';
   }
-  if (hasName) {
-    // 앱 정보 화면이면 "자격 증명" 탭
-    var tab = btns.filter(function(b) { return /credential|자격 ?증명|client id/.test(label(b)); });
-    if (tab.length && !window.__dlTabClicked) { window.__dlTabClicked = 1; tab[0].click(); return 'tab'; }
-    // 목록 화면이면 내 앱 카드의 "세부내역 확인"
-    var els = document.querySelectorAll('h1, h2, h3, h4, h5, p, span, div, a');
-    for (var i = 0; i < els.length; i++) {
-      var el = els[i];
-      if (el.children.length > 0) continue;
-      if ((el.innerText || '').trim().toLowerCase() !== name) continue;
-      var box = el;
-      for (var d = 0; d < 7 && box; d++) {
-        box = box.parentElement;
-        if (!box) break;
-        var cand = Array.prototype.filter.call(box.querySelectorAll('button, a'), function(b) {
-          return vis(b) && /세부|detail|view|manage|자세히|보기/.test(label(b));
-        });
-        if (cand.length) {
-          if (window.__dlOpenedAt && Date.now() - window.__dlOpenedAt < 5000) return 'opened';
-          window.__dlOpenedAt = Date.now();
-          cand[0].click();
-          return 'opened';
-        }
+  function once(key, ms) {
+    var t = window['__dl_' + key] || 0;
+    if (Date.now() - t < ms) return false;
+    window['__dl_' + key] = Date.now();
+    return true;
+  }
+  function nearText(el) {
+    var n = el;
+    for (var d = 0; d < 4 && n; d++) {
+      var sib = n.previousElementSibling;
+      while (sib) {
+        var t = (sib.innerText || '').trim();
+        if (t) return t;
+        sib = sib.previousElementSibling;
       }
+      n = n.parentElement;
+    }
+    return '';
+  }
+  function fieldText(el) {
+    var t = '';
+    if (el.id) {
+      var lab = document.querySelector('label[for="' + el.id + '"]');
+      if (lab) t += lab.innerText + ' ';
+    }
+    var p = el.closest('label');
+    if (p) t += p.innerText + ' ';
+    t += (el.placeholder || '') + ' ' + (el.name || '') + ' ' + (el.getAttribute('aria-label') || '') + ' ' + nearText(el);
+    return t.toLowerCase();
+  }
+  function setValue(el, value) {
+    if (!el || el.value) return;
+    var proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(el, value);
+    el.dispatchEvent(new Event('input', {bubbles: true}));
+    el.dispatchEvent(new Event('change', {bubbles: true}));
+  }
+  if (!document.body || location.pathname.indexOf('/dashboard') !== 0) return 'wait';
+  var text = (document.body.innerText || '').toLowerCase();
+  var buttons = q('button, a, [role=button], [role=tab]');
+
+  if (text.indexOf(name) < 0) {
+    if (document.readyState === 'complete' && buttons.length > 3) {
+      buttons.filter(function(b) { return /새 애플리케이션|new application|create application/.test(label(b)); }).forEach(hl);
+      return 'none';
     }
     return 'wait';
   }
-  if (document.readyState === 'complete' && btns.length > 3) return 'none';
-  return 'wait';
+
+  // 수정 화면 (내 앱): 입력칸 + 저장 버튼
+  var inputs = q('input:not([type=hidden]):not([type=checkbox]):not([type=radio]):not([type=search]), textarea');
+  var saves = buttons.filter(function(b) { return /^(저장|save|update|업데이트|변경 사항 저장|save changes)$/.test(label(b)); });
+  if (inputs.length > 0 && saves.length > 0) {
+    inputs.forEach(function(el) {
+      var t = fieldText(el);
+      if (/리디렉션|리다이렉트|redirect/.test(t)) setValue(el, redirect);
+      else if (/출처|origin/.test(t)) setValue(el, origin);
+      else if (/반환|return/.test(t)) setValue(el, origin);
+      if (/리디렉션|리다이렉트|redirect|출처|origin|반환|return/.test(t)) hl(el);
+    });
+    q('input[type=checkbox]').forEach(function(b) {
+      var t = fieldText(b).replace(/[\s_-]/g, '');
+      if (/authorizationcode|인증코드|vehicledevicedata|vehicleinformation|차량정보|vehiclelocation|차량위치|offlineaccess|openid/.test(t) && !b.checked) b.click();
+    });
+    saves.forEach(hl);
+    saves[0].scrollIntoView({block: 'center'});
+    return 'dash-edit';
+  }
+
+  // 목록 화면: 내 앱 상자의 '세부내역 확인'
+  var leaves = document.querySelectorAll('h1, h2, h3, h4, h5, p, span, div, a');
+  for (var i = 0; i < leaves.length; i++) {
+    var el = leaves[i];
+    if (el.children.length > 0 || (el.innerText || '').trim().toLowerCase() !== name) continue;
+    var box = el;
+    for (var d = 0; d < 7 && box; d++) {
+      box = box.parentElement;
+      if (!box) break;
+      var cand = Array.prototype.filter.call(box.querySelectorAll('button, a'), function(b) {
+        return vis(b) && /세부\s*내역|view detail|^details$/.test(label(b));
+      });
+      if (cand.length) {
+        hl(cand[0]);
+        cand[0].scrollIntoView({block: 'center'});
+        if (once('open', 6000)) cand[0].click();
+        return 'dash-list';
+      }
+    }
+  }
+
+  // 앱 정보 화면
+  var hasCreds = /고객\s*id|client\s*id/.test(text);
+  if (!hasCreds) {
+    var tabs = buttons.filter(function(b) { return /자격\s*증명|credential/.test(label(b)); });
+    tabs.forEach(hl);
+    if (tabs.length && once('tab', 4000)) tabs[0].click();
+    return 'dash-tab';
+  }
+  var originOk = text.indexOf(domain) >= 0;
+  var grantOk = /authorization[-_ ]?code/.test(text);
+  if (!originOk || !grantOk) {
+    var edits = buttons.filter(function(b) { return /^(수정하기|수정|edit)$/.test(label(b)); });
+    edits.forEach(hl);
+    if (edits.length) {
+      edits[0].scrollIntoView({block: 'center'});
+      if (once('edit', 8000)) edits[0].click();
+    }
+    return 'dash-fix';
+  }
+  // 비밀 코드가 점으로 가려져 있으면 눈 모양
+  var all = document.querySelectorAll('span, div, p, input');
+  for (var k = 0; k < all.length; k++) {
+    var e = all[k];
+    var v = (e.tagName === 'INPUT') ? (e.type === 'password' ? '••••••' : e.value) : (e.children.length ? '' : (e.innerText || ''));
+    if (!/^[•●·∙*]{6,}$/.test((v || '').trim())) continue;
+    var host = e;
+    for (var u = 0; u < 4 && host; u++) {
+      host = host.parentElement;
+      if (!host) break;
+      var eyes = Array.prototype.filter.call(host.querySelectorAll('button, [role=button], svg'), function(b) {
+        return vis(b) && !/generate|생성/.test(label(b));
+      });
+      if (eyes.length) {
+        var eye = eyes[eyes.length - 1];
+        var clickable = eye.closest('button, [role=button]') || eye;
+        hl(clickable);
+        if (once('eye', 3000)) {
+          clickable.dispatchEvent(new MouseEvent('click', {bubbles: true}));
+        }
+        return 'dash-eye';
+      }
+    }
+  }
+  return 'dash-ready';
 })();
 """

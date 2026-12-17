@@ -564,7 +564,7 @@ fun WizardScreen(onDone: () -> Unit) {
                     go(task.autoNext)
                 }
             },
-            pollJs = if (task.scrapeCodes) teslaCodesScrapeJs(teslaAppName(Prefs.domain)) else null,
+            pollJs = if (task.scrapeCodes) teslaCodesScrapeJs(teslaAppName(Prefs.domain), Prefs.domain) else null,
             teslaAppName = if (task.scrapeCodes) teslaAppName(Prefs.domain) else null,
             onPollResult = if (task.scrapeCodes) { raw ->
                 // evaluateJavascript 결과는 JSON 문자열을 감싼 형태라 한 번 풀어준다
@@ -1608,7 +1608,7 @@ fun WizardScreen(onDone: () -> Unit) {
                                     manualPaste = true
                                     error = "코드가 안 맞아요. 직접 붙여넣어 주세요."
                                 } else {
-                                    error = "연결이 안 됐어요 😢\n아래 버튼을 다시 눌러주세요."
+                                    error = "연결이 안 됐어요 😢\n테슬라 앱 설정에 주소가 빠졌을 수 있어요.\n'테슬라 페이지 열기'를 누르고\n노란 안내대로 '수정하기' → '저장'을 해주세요."
                                 }
                             } finally {
                                 busy = false
@@ -1635,39 +1635,59 @@ fun WizardScreen(onDone: () -> Unit) {
                     PrimaryButton("👉 연결하기") { connect() }
                     SecondaryButton("자동으로 못 찾았으면 여기를 누르세요") { manualPaste = true }
                 } else if (!manualPaste) {
-                    Explain("테슬라 페이지에 나온 코드를\n앱이 자동으로 찾아요.\n아래 버튼을 눌러주세요.")
+                    HandsOnBadge()
+                    Explain("아래 파란 버튼을 누르면\n테슬라 화면이 열려요.\n화면 위 노란 안내대로 누르기만 하면\n코드는 앱이 읽어요.")
                     Spacer(Modifier.height(16.dp))
                     PrimaryButton(
                         if (returnedFrom == screen) "👉 다시 열기" else "👉 테슬라 페이지 열기"
                     ) {
                         webTask = WebTask(
                             "연결하기",
-                            "코드를 자동으로 찾고 있어요…",
+                            "화면 위 노란 안내를 따라 해주세요",
                             "https://developer.tesla.com/dashboard",
-                            scrapeCodes = true
+                            scrapeCodes = true,
+                            teslaGuide = true
                         )
                     }
                     SecondaryButton("자동으로 못 찾았으면 여기를 누르세요") { manualPaste = true }
                 } else {
                     // 숨은 폴백: 자동 찾기가 실패했을 때만 직접 붙여넣는다
                     HandsOnBadge()
-                    StepCard(1, "위 '테슬라 페이지 열기'로 들어가서\n내 앱(DriveLog …)을 누르세요.")
-                    StepCard(2, "'Client ID' 옆 복사 버튼을 누르고\n돌아와서 첫 번째 칸의 '붙여넣기'를 누르세요.")
-                    StepCard(3, "'Client Secret'도 같은 방법으로\n두 번째 칸에 붙여넣으세요.\n(Secret은 눈 모양을 눌러야 보일 수 있어요)")
+                    val myApp = teslaAppName(Prefs.domain)
+                    Explain("테슬라 화면에서 코드 두 개를\n복사해 와야 해요.\n먼저 아래 파란 버튼을 누르세요.")
                     PrimaryButton("👉 테슬라 페이지 열기") {
                         webTask = WebTask(
                             "연결하기",
-                            "Client ID와 Secret을 복사하세요",
+                            "화면 위 노란 안내를 따라 해주세요",
                             "https://developer.tesla.com/dashboard",
                             scrapeCodes = true,
                             teslaGuide = true
                         )
                     }
+                    Text(
+                        "열린 테슬라 화면에서 이렇게 하세요",
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(top = 12.dp)
+                    )
+                    StepCard(1, "'$myApp' 상자 안의\n회색 '세부내역 확인'을 누르세요.")
+                    StepCard(2, "화면 위쪽 '자격 증명 및 API'를 누르세요.\n(이미 밑줄이 있으면 그대로 두세요)")
+                    StepCard(3, "'고객 ID' 오른쪽의 네모 두 개 겹친 모양을 누르세요. (복사돼요)\n→ 왼쪽 위 '닫기'\n→ 아래 첫 번째 칸의 '붙여넣기'")
+                    StepCard(4, "다시 '테슬라 페이지 열기' → 'Client Secrets' 아래 점(•••) 오른쪽 눈 모양을 누르세요.\n→ 나타난 글자를 꾹 눌러 '전체 선택' → '복사'\n→ '닫기' → 두 번째 칸의 '붙여넣기'")
+                    Text(
+                        "⚠️ 'Generate Secret' 버튼은 누르지 마세요",
+                        fontSize = 18.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp)
+                    )
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
                             value = scrapedId,
                             onValueChange = { scrapedId = it },
-                            label = { Text("Client ID", fontSize = 16.sp) },
+                            label = { Text("① 고객 ID (Client ID)", fontSize = 16.sp) },
                             singleLine = true,
                             textStyle = TextStyle(fontSize = 18.sp),
                             modifier = Modifier.weight(1f).height(72.dp)
@@ -1681,7 +1701,7 @@ fun WizardScreen(onDone: () -> Unit) {
                         OutlinedTextField(
                             value = scrapedSecret,
                             onValueChange = { scrapedSecret = it },
-                            label = { Text("Client Secret", fontSize = 16.sp) },
+                            label = { Text("② Client Secret", fontSize = 16.sp) },
                             singleLine = true,
                             textStyle = TextStyle(fontSize = 18.sp),
                             modifier = Modifier.weight(1f).height(72.dp)
