@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Oracle Cloud Shell에서 실행: 무료 서버(Always Free) + 네트워크 + 1달러 예산 알림을 한 번에 만듦
-#   curl -fsSL https://raw.githubusercontent.com/silkmini9012-bit/drivelog-standalone/main/server/oci-setup.sh | bash -s -- "<ssh 공개키>" <이메일>
+#   curl -fsSL https://raw.githubusercontent.com/silkmini9012-bit/drivelog-standalone/main/server/oci-setup.sh | bash -s -- <이메일>
+# 서버 출입키는 Cloud Shell 안에 만들어 둠 (Cloud Shell에서 ssh ubuntu@IP 로 점검 가능)
 # 유료 자원은 만들지 않음 (VM.Standard.E2.1.Micro = Always Free, 부트 디스크 50GB = 무료 200GB 안)
 set -euo pipefail
-SSH_KEY="${1:-}"
-EMAIL="${2:-}"
+EMAIL="${1:-}"
+[ -f ~/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519
+SSH_KEY=$(cat ~/.ssh/id_ed25519.pub)
 T="${OCI_TENANCY:?Cloud Shell에서 실행하세요}"
 NAME=drivelog
 SHAPE=VM.Standard.E2.1.Micro
