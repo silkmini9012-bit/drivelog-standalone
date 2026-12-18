@@ -30,4 +30,4 @@ jobs:
           docker compose logs telemetry | tail -20
           docker compose ps telemetry | grep -q -i "up" 
           echo | openssl s_client -connect 127.0.0.1:8443 -servername 1-2-3-4.sslip.io 2>/dev/null | openssl x509 -noout -subject -ext subjectAltName
-          docker compose exec -T app wget -qO- http://localhost:8080/health
+          docker compose exec -T app wget -qO- http://127.0.0.1:8080/health
