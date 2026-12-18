@@ -60,6 +60,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.strictEqual(key.status, 200);
   assert.match(key.text, /BEGIN PUBLIC KEY/);
   assert.strictEqual((await req(port, 'GET', '/api/me', { host })).status, 404);
+  assert.match((await req(port, 'GET', '/auth/callback.html?code=x&state=y', { host })).text, /drivelog:\/\/auth-callback/);
   assert.strictEqual((await req(port, 'GET', '/.well-known/appspecific/com.tesla.3p.public-key.pem', { host: 'u-zzzzzzzz.1-2-3-4.sslip.io' })).status, 404);
 
   // 4) Caddy 인증서 허락: 기본 주소와 있는 공간만

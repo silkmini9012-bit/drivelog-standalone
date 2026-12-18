@@ -245,6 +245,10 @@ function regAllowed(ip) {
 }
 const me = (s) => ({ id: s.id, host: hostOf(s.id), cars: s.vins.length, exp: s.exp || null, last: s.last });
 
+const CALLBACK_HTML = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>DriveLog 연결</title></head>
+<body style="font-family:sans-serif;padding:40px 24px;text-align:center;font-size:20px"><p>DriveLog 앱으로 돌아가는 중이에요…</p>
+<p><a id="open" href="#" style="display:inline-block;padding:16px 28px;background:#3e7bfa;color:#fff;border-radius:12px;text-decoration:none">앱 열기</a></p>
+<script>var t='drivelog://auth-callback'+location.search;document.getElementById('open').href=t;location.replace(t);</script></body></html>`;
 const PRIVACY = fs.readFileSync(path.join(__dirname, 'privacy.html'), 'utf8');
 
 async function handle(req, res) {
@@ -262,6 +266,8 @@ async function handle(req, res) {
   if (host !== BASE && host.endsWith(`.${BASE}`)) {
     const s = spaceFromHost(host);
     if (s && p === KEY_PATH) return send(res, 200, publicKey(s), 'application/x-pem-file');
+    // 테슬라 로그인 후 돌아오는 곳 → 앱으로 넘김 (코드는 서버에 남기지 않음)
+    if (s && p === '/auth/callback.html') return send(res, 200, CALLBACK_HTML, 'text/html; charset=utf-8');
     return send(res, 404, 'not found', 'text/plain');
   }
 
