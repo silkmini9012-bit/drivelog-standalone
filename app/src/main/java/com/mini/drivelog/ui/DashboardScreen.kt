@@ -71,7 +71,14 @@ fun DashboardScreen(onOpenSettings: () -> Unit) {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val u = request.url
                     if (u.host == "appassets.androidplatform.net") return false
-                    // 카카오맵/네이버지도/구글지도 버튼 등은 바깥 앱으로 연다
+                    // 카카오맵 링크는 크롬 대신 카카오맵 앱으로 바로 연다 (앱이 없으면 웹으로)
+                    val app = kakaoMapAppUri(u)
+                    if (app != null) {
+                        val opened = runCatching {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, app).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                        }.isSuccess
+                        if (opened) return true
+                    }
                     runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, u)) }
                     return true
                 }
@@ -110,4 +117,35 @@ fun DashboardScreen(onOpenSettings: () -> Unit) {
                 .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.9f))
         ) { Icon(Icons.Default.Settings, contentDescription = "설정") }
     }
+}
+
+
+/**
+ * map.kakao.com/link/... → 카카오맵 앱 주소(kakaomap://)
+ *  /link/map/이름,위도,경도            → kakaomap://look?p=위도,경도
+ *  /link/to/이름,위도,경도             → kakaomap://route?ep=위도,경도&by=CAR
+ *  /link/from/이름,위,경/to/이름,위,경 → kakaomap://route?sp=위,경&ep=위,경&by=CAR
+ */
+internal fun kakaoMapAppUri(u: android.net.Uri): android.net.Uri? {
+    if (u.host?.endsWith("map.kakao.com") != true) return null
+    val path = android.net.Uri.decode(u.encodedPath ?: return null)
+    fun latLng(part: String): String? {
+        val bits = part.split(",")
+        if (bits.size < 3) return null
+        val lat = bits[bits.size - 2].trim().toDoubleOrNull() ?: return null
+        val lng = bits[bits.size - 1].trim().toDoubleOrNull() ?: return null
+        return "$lat,$lng"
+    }
+    Regex("^/link/map/(.+)$").find(path)?.let { m ->
+        return latLng(m.groupValues[1])?.let { android.net.Uri.parse("kakaomap://look?p=$it") }
+    }
+    Regex("^/link/from/(.+)/to/(.+)$").find(path)?.let { m ->
+        val sp = latLng(m.groupValues[1]) ?: return null
+        val ep = latLng(m.groupValues[2]) ?: return null
+        return android.net.Uri.parse("kakaomap://route?sp=$sp&ep=$ep&by=CAR")
+    }
+    Regex("^/link/to/(.+)$").find(path)?.let { m ->
+        return latLng(m.groupValues[1])?.let { android.net.Uri.parse("kakaomap://route?ep=$it&by=CAR") }
+    }
+    return null
 }
