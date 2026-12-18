@@ -5,8 +5,8 @@
 # 유료 자원은 만들지 않음 (VM.Standard.E2.1.Micro = Always Free, 부트 디스크 50GB = 무료 200GB 안)
 set -euo pipefail
 EMAIL="${1:-}"
-[ -f ~/.ssh/id_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -f ~/.ssh/id_ed25519
-SSH_KEY=$(cat ~/.ssh/id_ed25519.pub)
+[ -f ~/.ssh/id_rsa ] || ssh-keygen -q -t rsa -b 3072 -N "" -f ~/.ssh/id_rsa
+SSH_KEY=$(cat ~/.ssh/id_rsa.pub)
 T="${OCI_TENANCY:?Cloud Shell에서 실행하세요}"
 NAME=drivelog
 SHAPE=VM.Standard.E2.1.Micro
