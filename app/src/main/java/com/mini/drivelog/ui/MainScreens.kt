@@ -1,5 +1,7 @@
 package com.mini.drivelog.ui
 
+import kotlinx.coroutines.launch
+import androidx.compose.foundation.verticalScroll
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -501,6 +503,7 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .verticalScroll(androidx.compose.foundation.rememberScrollState())
             .padding(20.dp)
     ) {
         Text("설정", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -508,6 +511,19 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
 
         InfoCard {
             Text("연결된 차: ${Prefs.vehicleName}", fontWeight = FontWeight.Bold, fontSize = 19.sp)
+        }
+
+        Spacer(Modifier.height(8.dp))
+        InfoCard {
+            if (Prefs.serverHost.isNotBlank()) {
+                RealtimeSignalCard(autoTry = false)
+            } else {
+                Text(
+                    "🚗 출발하자마자 알림을 받으려면\n'처음 설정 다시 하기'를 눌러주세요.\n(새 방식은 GitHub가 필요 없어요)",
+                    fontSize = 17.sp,
+                    lineHeight = 25.sp
+                )
+            }
         }
 
         Spacer(Modifier.height(8.dp))
@@ -543,6 +559,19 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
             modifier = Modifier.fillMaxWidth().height(64.dp)
         ) { Text(if (showAdvanced) "자세한 설정 접기" else "자세한 설정", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
         if (showAdvanced) {
+        if (Prefs.serverHost.isNotBlank()) {
+            Spacer(Modifier.height(16.dp))
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
+            OutlinedButton(
+                onClick = {
+                    scope.launch {
+                        com.mini.drivelog.data.SignalServer.unregister()
+                        message = "서버 연결을 해제했어요. 서버에 있던 정보는 모두 지워졌어요."
+                    }
+                },
+                modifier = Modifier.fillMaxWidth().height(64.dp)
+            ) { Text("서버 연결 해제 (서버 정보 삭제)", fontSize = 17.sp) }
+        }
         Spacer(Modifier.height(16.dp))
         Text("배터리 크기 (모르면 그대로 두세요)", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
         Spacer(Modifier.height(6.dp))

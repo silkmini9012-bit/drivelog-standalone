@@ -27,6 +27,13 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.withTimeoutOrNull
+import com.mini.drivelog.data.SignalServer
+import okhttp3.Response
+import okhttp3.sse.EventSource
+import okhttp3.sse.EventSourceListener
+import okhttp3.sse.EventSources
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -51,7 +58,11 @@ class PollService : Service() {
     private var parkedSinceMs: Long = 0L
     private var lastSnapshot: VehicleSnapshot? = null
     // 마지막으로 본 상태가 주행/충전이면 목록 확인 없이 바로 데이터를 받는다
-    private var wasActive: Boolean = false
+    @Volatile private var wasActive: Boolean = false
+    // 서버 신호가 오면 기다리던 폴링을 바로 깨운다
+    private val wakeups = Channel<Unit>(Channel.CONFLATED)
+    private var signalJob: Job? = null
+    private var eventSource: EventSource? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -75,10 +86,14 @@ class PollService : Service() {
         if (loopJob?.isActive != true) {
             loopJob = scope.launch { pollLoop() }
         }
+        if (signalJob?.isActive != true) {
+            signalJob = scope.launch { signalLoop() }
+        }
         return START_STICKY
     }
 
     override fun onDestroy() {
+        eventSource?.cancel()
         loopJob?.cancel()
         scope.cancel()
         if (wakeLock?.isHeld == true) wakeLock?.release()
@@ -127,7 +142,7 @@ class PollService : Service() {
                             Prefs.lastVehicleState = "asleep"
                             Prefs.lastSyncAt = System.currentTimeMillis()
                             updateStatus("차가 자고 있어요 😴 · ${timeNow()} 확인")
-                            nextDelayMs = ASLEEP_INTERVAL_MS
+                            nextDelayMs = asleepInterval()
                         }
                     }
                 }
@@ -145,7 +160,7 @@ class PollService : Service() {
                     Prefs.lastVehicleState = "asleep"
                     Prefs.lastSyncAt = System.currentTimeMillis()
                     updateStatus("차가 자고 있어요 😴 · ${timeNow()} 확인")
-                    nextDelayMs = ASLEEP_INTERVAL_MS
+                    nextDelayMs = asleepInterval()
                 } else if (e.isUnauthorized) {
                     Prefs.lastError = "로그인이 풀렸어요 😢\n설정에서 처음 설정을 다시 해주세요."
                     updateStatus("로그인이 풀렸어요 · 앱을 열어주세요")
@@ -163,8 +178,73 @@ class PollService : Service() {
             } finally {
                 if (wakeLock?.isHeld == true) wakeLock?.release()
             }
-            delay(nextDelayMs)
+            withTimeoutOrNull(nextDelayMs) { wakeups.receive() }
         }
+    }
+
+    /**
+     * 서버의 출발/주차 신호 받기 (SSE). 끊기면 잠시 뒤 다시 연결.
+     * 출발 신호 → 바로 "출발" 알림 + 즉시 데이터 조회(그다음부터 30초 간격)
+     * 주차 신호 → 바로 데이터 조회해서 주행 마감
+     */
+    private suspend fun signalLoop() {
+        var backoff = 5_000L
+        while (scope.isActive) {
+            if (!SignalServer.isRegistered() || Prefs.telemetryExp <= 0L) {
+                delay(60_000L)
+                continue
+            }
+            val closed = Channel<Unit>(Channel.CONFLATED)
+            val listener = object : EventSourceListener() {
+                override fun onOpen(eventSource: EventSource, response: Response) {
+                    backoff = 5_000L
+                }
+                override fun onEvent(eventSource: EventSource, id: String?, type: String?, data: String) {
+                    when (type) {
+                        "drive" -> {
+                            Prefs.lastSignalAt = System.currentTimeMillis()
+                            wasActive = true
+                            alert("🚗 출발했어요", "${Prefs.vehicleName.ifBlank { "내 테슬라" }} 주행을 기록하고 있어요")
+                            wakeups.trySend(Unit)
+                        }
+                        "park" -> {
+                            Prefs.lastSignalAt = System.currentTimeMillis()
+                            alert("🅿️ 주차했어요", "${Prefs.vehicleName.ifBlank { "내 테슬라" }} 주행 기록을 마무리해요")
+                            wakeups.trySend(Unit)
+                        }
+                    }
+                }
+                override fun onClosed(eventSource: EventSource) { closed.trySend(Unit) }
+                override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                    closed.trySend(Unit)
+                }
+            }
+            eventSource = EventSources.createFactory(SignalServer.streamClient)
+                .newEventSource(SignalServer.eventsRequest(), listener)
+            closed.receive()
+            eventSource?.cancel()
+            delay(backoff)
+            backoff = (backoff * 2).coerceAtMost(5 * 60_000L)
+        }
+    }
+
+    private fun alert(title: String, text: String) {
+        val manager = getSystemService(NotificationManager::class.java)
+        val openIntent = PendingIntent.getActivity(
+            this, 1, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        manager.notify(
+            ALERT_ID,
+            NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
+                .setSmallIcon(android.R.drawable.ic_menu_mylocation)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setContentIntent(openIntent)
+                .setAutoCancel(true)
+                .setPriority(NotificationCompat.PRIORITY_HIGH)
+                .build()
+        )
     }
 
     /** 스냅샷 처리 후 다음 폴링 간격(ms)을 반환한다. */
@@ -225,12 +305,17 @@ class PollService : Service() {
             else -> {
                 Prefs.lastVehicleState = "parked"
                 stateLabel = "주차 중 · 배터리 ${s.batteryLevel}% · ${timeNow()} 동기화"
-                interval = IDLE_INTERVAL_MS
+                // 주행이 아직 안 끝났으면(주차 확정 대기) 30초 뒤 다시 확인해서 바로 마감
+                interval = if (Prefs.currentDriveId >= 0) ACTIVE_INTERVAL_MS else idleInterval()
             }
         }
         updateStatus(stateLabel)
         return interval
     }
+
+    private fun signalOn(): Boolean = SignalServer.isRegistered() && Prefs.telemetryExp > 0L
+    private fun idleInterval(): Long = if (signalOn()) SIGNAL_IDLE_INTERVAL_MS else IDLE_INTERVAL_MS
+    private fun asleepInterval(): Long = if (signalOn()) SIGNAL_IDLE_INTERVAL_MS else ASLEEP_INTERVAL_MS
 
     private fun finishOpenDriveIfAny(db: DriveDb) {
         val driveId = Prefs.currentDriveId
@@ -264,6 +349,11 @@ class PollService : Service() {
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)
+        manager.createNotificationChannel(
+            NotificationChannel(ALERT_CHANNEL_ID, "출발 · 주차 알림", NotificationManager.IMPORTANCE_HIGH).apply {
+                description = "차가 출발하거나 주차하면 바로 알려줘요."
+            }
+        )
     }
 
     private fun buildNotification(text: String): Notification {
@@ -294,12 +384,15 @@ class PollService : Service() {
     companion object {
         private const val CHANNEL_ID = "drivelog_poll"
         private const val NOTIF_ID = 1001
+        private const val ALERT_CHANNEL_ID = "drivelog_alert"
+        private const val ALERT_ID = 1002
 
         private const val ACTIVE_INTERVAL_MS = 30_000L       // 주행/충전 중
         private const val IDLE_INTERVAL_MS = 15 * 60_000L    // 온라인 주차 중
         private const val WAKING_INTERVAL_MS = 2 * 60_000L   // 깨어나는 중
         private const val ASLEEP_INTERVAL_MS = 10 * 60_000L  // 수면/오프라인 (목록 확인만)
         private const val ERROR_INTERVAL_MS = 5 * 60_000L
+        private const val SIGNAL_IDLE_INTERVAL_MS = 60 * 60_000L // 서버 신호 켜짐: 주차 중엔 1시간에 한 번만
         private const val PARK_CONFIRM_MS = 2 * 60_000L      // 주차 확정 시간
 
         fun start(context: Context) {

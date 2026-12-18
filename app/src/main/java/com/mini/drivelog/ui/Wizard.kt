@@ -53,6 +53,7 @@ import com.mini.drivelog.data.GithubJsApi
 import com.mini.drivelog.data.GithubWebApi
 import com.mini.drivelog.data.KeyManager
 import com.mini.drivelog.data.Prefs
+import com.mini.drivelog.data.SignalServer
 import com.mini.drivelog.data.TeslaApi
 import com.mini.drivelog.data.VehicleInfo
 import com.mini.drivelog.service.PollService
@@ -61,8 +62,8 @@ import kotlinx.coroutines.launch
 import java.security.SecureRandom
 
 // 화면 순서 (화면 하나에 큰 버튼 하나)
-// 0 시작 → 1 준비(자동) → 2 GitHub 로그인(이름 자동 감지) → 3 저장소 만들기 →
-// 4·5·6 파일 올리기 3번 → 7 주소 켜기+자동 확인 → 8 테슬라 등록 →
+// 0 시작 → 1 서버에서 전용 주소 받기(자동) → 8 테슬라 등록 →
+// (2~7 GitHub 단계는 더 이상 쓰지 않음: 공개키·콜백은 서버가 제공) →
 // 9 코드 붙여넣고 연결 → 10 테슬라 로그인 → 11 차 고르기 → 12 끝
 private const val TOTAL_SCREENS = 13
 
@@ -442,6 +443,11 @@ fun WizardScreen(onDone: () -> Unit) {
     // 웹 화면만 닫은 경우에는 screen이 바뀌지 않아 기록이 남아 다시 열지 않는다.
     LaunchedEffect(screen) {
         autoOpenAttemptedSteps.keys.retainAll(setOf(screen))
+        // 예전 GitHub 단계에 멈춰 있던 사용자는 서버 연결 단계로 보낸다
+        if (screen in 2..7) {
+            go(1)
+            return@LaunchedEffect
+        }
         if (screen in 3..7 && username.value.isBlank()) {
             go(2)
             return@LaunchedEffect
@@ -991,9 +997,22 @@ fun WizardScreen(onDone: () -> Unit) {
                 PrepRow("🚗", "테슬라 계정 이메일·비밀번호", "차가 등록된 계정이에요 (테슬라 앱에 로그인하는 그 계정)")
                 PrepRow("🔐", "테슬라 2단계 인증 켜기", "테슬라 앱 → 계정 설정 → 보안 → '다단계 인증'을 켜두세요. 로그인할 때 6자리 숫자를 물어봐요")
                 PrepRow("💳", "해외 결제되는 카드", "테슬라가 카드 등록을 요구해요. 매달 10달러까지는 무료라 보통 돈이 안 나가요")
-                PrepRow("🟢", "구글 계정", "GitHub(무료 저장 공간)에 구글로 로그인해요. 없으면 그 자리에서 만들어져요")
                 Spacer(Modifier.height(16.dp))
-                PrimaryButton("👉 준비됐어요, 시작하기") { go(1) }
+                Text(
+                    "출발·주차 알림을 위해 앱이 DriveLog 서버(일본 도쿄)를 써요.\n서버에는 차의 기어 상태(P/D)만 가고, 위치는 가지 않아요.",
+                    fontSize = 16.sp,
+                    lineHeight = 23.sp,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
+                )
+                SecondaryButton("개인정보 처리방침 보기") {
+                    runCatching {
+                        context.startActivity(
+                            android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse("${SignalServer.baseUrl}/privacy"))
+                        )
+                    }
+                }
+                PrimaryButton("👉 동의하고 시작하기") { go(1) }
                 Text(
                     "중간에 앱을 꺼도 다음에 그 자리부터 이어서 해요.",
                     fontSize = 16.sp,
@@ -1003,28 +1022,57 @@ fun WizardScreen(onDone: () -> Unit) {
                 )
             }
 
-            // ------------------------------------------------ 1. 준비 (자동)
+            // ------------------------------------------------ 1. 서버 연결 (자동, GitHub 필요 없음)
             1 -> {
                 StepHeader(2, TOTAL_SCREENS, "준비하고 있어요", "")
-                var ready by remember { mutableStateOf(Prefs.publicKeyPem.isNotEmpty()) }
-                LaunchedEffect(Unit) {
-                    if (!ready) {
-                        delay(600)
-                        val pair = KeyManager.generate()
-                        Prefs.publicKeyPem = pair.publicKeyPem
-                        Prefs.privateKeyPem = pair.privateKeyPem
-                        Prefs.partnerRegistered = false
-                        ready = true
+                // 0: 진행 중, 1: 끝, -1: 실패
+                var state by remember { mutableIntStateOf(0) }
+                var retry by remember { mutableIntStateOf(0) }
+                var waitedSec by remember { mutableIntStateOf(0) }
+                LaunchedEffect(retry) {
+                    state = 0
+                    error = ""
+                    try {
+                        val host = SignalServer.ensureRegistered()
+                        // 테슬라 앱 도메인 = 서버가 준 전용 주소. 주소가 바뀌면 파트너 등록도 다시
+                        if (Prefs.domain != host) {
+                            Prefs.domain = host
+                            Prefs.partnerRegistered = false
+                        }
+                        // 전용 주소의 보안 인증서가 준비될 때까지 (보통 1분 안)
+                        waitedSec = 0
+                        while (!SignalServer.keyReady()) {
+                            if (waitedSec >= 240) throw Exception("전용 주소 준비가 늦어요. 잠시 뒤 '다시 하기'를 눌러주세요.")
+                            delay(5000)
+                            waitedSec += 5
+                        }
+                        state = 1
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        error = e.message ?: "서버에 연결이 안 됐어요."
+                        state = -1
                     }
                 }
-                if (ready) {
-                    Explain("준비 끝났어요 ✅")
-                    Spacer(Modifier.height(16.dp))
-                    PrimaryButton("👉 다음") { go(2) }
-                } else {
-                    Spacer(Modifier.height(24.dp))
-                    CircularProgressIndicator(modifier = Modifier.size(56.dp))
-                    Explain("잠시만 기다려 주세요…")
+                when (state) {
+                    1 -> {
+                        Explain("준비 끝났어요 ✅")
+                        LaunchedEffect(Unit) {
+                            delay(800)
+                            if (screen == 1) go(8)
+                        }
+                        Spacer(Modifier.height(16.dp))
+                        PrimaryButton("👉 다음") { go(8) }
+                    }
+                    -1 -> {
+                        Spacer(Modifier.height(16.dp))
+                        PrimaryButton("👉 다시 하기") { retry++ }
+                    }
+                    else -> {
+                        Spacer(Modifier.height(24.dp))
+                        CircularProgressIndicator(modifier = Modifier.size(56.dp))
+                        Explain(if (waitedSec < 10) "잠시만 기다려 주세요…" else "내 전용 주소를 만드는 중이에요… (${waitedSec}초)\n아무것도 안 눌러도 돼요.")
+                    }
                 }
             }
 
@@ -1887,6 +1935,8 @@ fun WizardScreen(onDone: () -> Unit) {
                     activity?.lifecycle?.addObserver(observer)
                     onDispose { activity?.lifecycle?.removeObserver(observer) }
                 }
+                Spacer(Modifier.height(12.dp))
+                RealtimeSignalCard()
                 Spacer(Modifier.height(16.dp))
                 if (!batteryOk) {
                     Explain("기록이 빠지지 않게\n아래 버튼을 누르고\n허용을 눌러주세요.")
@@ -1933,7 +1983,7 @@ fun WizardScreen(onDone: () -> Unit) {
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             if (screen > 0) {
-                TextButton(onClick = { go(screen - 1) }) {
+                TextButton(onClick = { go(if (screen == 8) 0 else screen - 1) }) {
                     Text("← 뒤로", fontSize = 18.sp)
                 }
             } else {

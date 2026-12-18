@@ -103,6 +103,26 @@ object Prefs {
         get() = plain.getString("github_username", "") ?: ""
         set(v) = plain.edit().putString("github_username", v.trim().lowercase()).apply()
 
+    /** 신호 서버 기기 토큰 (u-xxxxxxxx.비밀값) */
+    var serverToken: String
+        get() = secure.getString("server_token", "") ?: ""
+        set(v) = secure.edit().putString("server_token", v).apply()
+
+    /** 신호 서버가 준 전용 주소 (테슬라 앱 도메인) */
+    var serverHost: String
+        get() = plain.getString("server_host", "") ?: ""
+        set(v) = plain.edit().putString("server_host", v.trim().lowercase()).apply()
+
+    /** 실시간 출발 알림(차 → 서버 기어 신호) 설정 만료 시각 (epoch 초). 0이면 아직 안 켬 */
+    var telemetryExp: Long
+        get() = plain.getLong("telemetry_exp", 0L)
+        set(v) = plain.edit().putLong("telemetry_exp", v).apply()
+
+    /** 서버에서 받은 마지막 신호 시각 (화면 표시용) */
+    var lastSignalAt: Long
+        get() = plain.getLong("last_signal_at", 0L)
+        set(v) = plain.edit().putLong("last_signal_at", v).apply()
+
     var accessToken: String
         get() = secure.getString("access_token", "") ?: ""
         set(v) = secure.edit().putString("access_token", v).apply()
