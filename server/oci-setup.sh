@@ -40,13 +40,16 @@ fi
 echo "네트워크 준비 완료"
 
 say "3/6 1달러 예산 알림 (1센트라도 쓰이면 메일)"
-if [ -z "$(q budgets budget list -c "$T" --query "data[?\"display-name\"=='$NAME-1usd'].id | [0]" --raw-output | grep -v None || true)" ]; then
-  B=$(oci budgets budget create -c "$T" --target-type COMPARTMENT --targets "[\"$T\"]" --amount 1 --reset-period MONTHLY --display-name $NAME-1usd --query data.id --raw-output)
-  [ -n "$EMAIL" ] && oci budgets alert-rule create --budget-id "$B" --type ACTUAL --threshold 1 --threshold-type PERCENTAGE --recipients "$EMAIL" --display-name any-spend --message "Oracle 요금이 발생했어요. 확인해 주세요." >/dev/null
-  echo "예산 알림 만듦"
-else
-  echo "이미 있음"
+B=$(oci budgets budget budget list -c "$T" --all --query "data[?\"display-name\"=='$NAME-1usd'].id | [0]" --raw-output 2>/dev/null || true)
+if [ -z "$B" ] || [ "$B" = "None" ] || [ "$B" = "null" ]; then
+  B=$(oci budgets budget budget create -c "$T" --target-type COMPARTMENT --targets "[\"$T\"]" --amount 1 --reset-period MONTHLY --display-name $NAME-1usd --query data.id --raw-output)
+  echo "예산 만듦"
 fi
+if [ -n "$EMAIL" ] && [ "$(oci budgets budget alert-rule list --budget-id "$B" --query 'length(data)' --raw-output 2>/dev/null || echo 0)" = "0" ]; then
+  oci budgets budget alert-rule create --budget-id "$B" --type ACTUAL --threshold 1 --threshold-type PERCENTAGE --recipients "$EMAIL" --display-name any-spend --message "Oracle 요금이 발생했어요. 확인해 주세요." >/dev/null
+  echo "알림 메일: $EMAIL"
+fi
+oci budgets budget alert-rule list --budget-id "$B" --query 'data[].{"기준(%)":threshold,"받는사람":recipients}' --output table
 
 say "4/6 Ubuntu 이미지"
 IMG=$(oci compute image list -c "$T" --operating-system "Canonical Ubuntu" --shape $SHAPE --sort-by TIMECREATED --sort-order DESC \
@@ -58,9 +61,18 @@ INST=$(q compute instance list -c "$T" --display-name $NAME --lifecycle-state RU
 if [ -z "$INST" ] || [ "$INST" = "None" ]; then
   UD=$(printf '#!/bin/bash\ncurl -fsSL https://raw.githubusercontent.com/silkmini9012-bit/drivelog-standalone/main/server/install.sh | bash -s -- %s > /var/log/drivelog-install.log 2>&1\n' "$EMAIL" | base64 -w0)
   META=$(python3 -c 'import json,sys; print(json.dumps({"ssh_authorized_keys": sys.argv[1], "user_data": sys.argv[2]}))' "$SSH_KEY" "$UD")
-  INST=$(oci compute instance launch -c "$T" --availability-domain "$AD" --shape $SHAPE --subnet-id "$SUB" --image-id "$IMG" \
-    --assign-public-ip true --display-name $NAME --metadata "$META" --wait-for-state RUNNING --query data.id --raw-output) || {
-    echo "❌ 서버를 못 만들었어요. 위 오류에 'Out of host capacity'가 있으면 오라클에 빈자리가 없는 거예요. 잠시 후 다시 실행하세요."; exit 1; }
+  for i in $(seq 1 60); do
+    if OUT=$(oci compute instance launch -c "$T" --availability-domain "$AD" --shape $SHAPE --subnet-id "$SUB" --image-id "$IMG" \
+      --assign-public-ip true --display-name $NAME --metadata "$META" --wait-for-state RUNNING --query data.id --raw-output 2>&1); then
+      INST=$(echo "$OUT" | grep -o 'ocid1.instance[^" ]*' | head -1); break
+    fi
+    if echo "$OUT" | grep -q -E 'TooManyRequests|Out of host capacity|InternalError'; then
+      echo "$(date +%H:%M) 오라클이 바쁨/빈자리 없음 → 1분 뒤 다시 ($i/60)"; sleep 60
+    else
+      echo "$OUT"; echo "❌ 서버를 못 만들었어요"; exit 1
+    fi
+  done
+  [ -n "${INST:-}" ] || { echo "❌ 1시간 동안 빈자리가 안 났어요. 나중에 다시 실행하세요."; exit 1; }
 fi
 
 say "6/6 공인 IP"
