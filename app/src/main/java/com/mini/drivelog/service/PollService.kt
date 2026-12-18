@@ -56,6 +56,7 @@ class PollService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
 
     private var parkedSinceMs: Long = 0L
+    private var outageSinceMs: Long = 0L
     private var lastSnapshot: VehicleSnapshot? = null
     // 마지막으로 본 상태가 주행/충전이면 목록 확인 없이 바로 데이터를 받는다
     @Volatile private var wasActive: Boolean = false
@@ -135,6 +136,9 @@ class PollService : Service() {
                             updateStatus("차가 깨어나고 있어요 · ${timeNow()} 확인")
                             nextDelayMs = WAKING_INTERVAL_MS
                         }
+                        Prefs.currentDriveId >= 0 && holdDriveThroughOutage(db) != null -> {
+                            nextDelayMs = ACTIVE_INTERVAL_MS
+                        }
                         else -> {
                             // asleep / offline / unknown: 깨우지 않고 길게 쉰다
                             finishOpenDriveIfAny(db)
@@ -153,7 +157,10 @@ class PollService : Service() {
                 }
             } catch (e: TeslaApiException) {
                 wasActive = false
-                if (e.isVehicleAsleep) {
+                val hold = if (!e.isUnauthorized) holdDriveThroughOutage(db) else null
+                if (hold != null) {
+                    nextDelayMs = hold
+                } else if (e.isVehicleAsleep) {
                     // 차가 자는 중: 깨우지 않고 길게 쉰다. 진행 중 주행이 있으면 마지막 값으로 마감.
                     finishOpenDriveIfAny(db)
                     finishOpenChargeIfAny(db)
@@ -170,11 +177,18 @@ class PollService : Service() {
                     updateStatus("연결이 잠깐 안 됐어요 · 저절로 다시 해요")
                     nextDelayMs = ERROR_INTERVAL_MS
                 }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 wasActive = false
-                Prefs.lastError = "연결이 잠깐 안 됐어요. 저절로 다시 해요."
-                updateStatus("연결이 잠깐 안 됐어요 · 저절로 다시 해요")
-                nextDelayMs = ERROR_INTERVAL_MS
+                val hold = holdDriveThroughOutage(db)
+                if (hold != null) {
+                    nextDelayMs = hold
+                } else {
+                    Prefs.lastError = "연결이 잠깐 안 됐어요. 저절로 다시 해요."
+                    updateStatus("연결이 잠깐 안 됐어요 · 저절로 다시 해요")
+                    nextDelayMs = ERROR_INTERVAL_MS
+                }
             } finally {
                 if (wakeLock?.isHeld == true) wakeLock?.release()
             }
@@ -250,6 +264,7 @@ class PollService : Service() {
     /** 스냅샷 처리 후 다음 폴링 간격(ms)을 반환한다. */
     private fun onSnapshot(db: DriveDb, s: VehicleSnapshot): Long {
         lastSnapshot = s
+        outageSinceMs = 0L
         Prefs.lastSyncAt = System.currentTimeMillis()
         if (s.batteryLevel >= 0) Prefs.lastBatteryLevel = s.batteryLevel
         if (s.odometerKm >= 0) Prefs.lastOdometerKm = s.odometerKm
@@ -311,6 +326,25 @@ class PollService : Service() {
         }
         updateStatus(stateLabel)
         return interval
+    }
+
+    /**
+     * 주행 중에 테슬라가 잠깐 "응답 없음(408)/offline"을 주는 경우가 있다 (터널, 신호 약한 곳).
+     * 예전에는 이걸 "차가 잠듦"으로 보고 주행을 끝내고 10분을 쉬어서,
+     * 그 사이 달린 길이 빠지고 지도에 직선(순간이동)으로 그려졌다.
+     * 이제 주행 중이면 30초마다 다시 묻고, 10분 넘게 계속 안 될 때만 주행을 끝낸다.
+     */
+    private fun holdDriveThroughOutage(db: DriveDb): Long? {
+        if (Prefs.currentDriveId < 0) return null
+        if (outageSinceMs == 0L) outageSinceMs = System.currentTimeMillis()
+        if (System.currentTimeMillis() - outageSinceMs < OUTAGE_GIVE_UP_MS) {
+            wasActive = true
+            updateStatus("주행 중 · 차와 연결이 잠깐 끊겼어요 · 다시 확인 중")
+            return ACTIVE_INTERVAL_MS
+        }
+        finishOpenDriveIfAny(db)
+        outageSinceMs = 0L
+        return null
     }
 
     private fun signalOn(): Boolean = SignalServer.isRegistered() && Prefs.telemetryExp > 0L
@@ -394,6 +428,7 @@ class PollService : Service() {
         private const val ERROR_INTERVAL_MS = 5 * 60_000L
         private const val SIGNAL_IDLE_INTERVAL_MS = 60 * 60_000L // 서버 신호 켜짐: 주차 중엔 1시간에 한 번만
         private const val PARK_CONFIRM_MS = 2 * 60_000L      // 주차 확정 시간
+        private const val OUTAGE_GIVE_UP_MS = 10 * 60_000L   // 주행 중 연결 끊김을 기다려 주는 시간
 
         fun start(context: Context) {
             Prefs.init(context)

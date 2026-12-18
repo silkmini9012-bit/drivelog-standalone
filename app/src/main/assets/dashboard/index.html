@@ -918,13 +918,22 @@ function speedGroups(raw) {
   const top = Math.round(Math.min(110, Math.max(30, sorted[Math.floor(sorted.length * 0.9)] || 30)) / 5) * 5;
   speedGroups.top = top;
   // 4) 비슷한 속도끼리 한 선으로 묶기 (범위를 12단계로)
+  // 위치가 2분 넘게 비었거나(차 연결 끊김), 사람이 낼 수 없는 속도로 건너뛴 구간(다른 주행 사이)은
+  // 실제 지나간 길을 모르므로 색 선 대신 회색 점선으로 그린다 (순간이동처럼 보이지 않게)
+  const isGap = (i) => {
+    const a = raw[i], b = raw[i + 1];
+    const dt = (b[0] - a[0]) / 1000;
+    const km = distKm([a[1], a[2]], [b[1], b[2]]);
+    return km > 0.3 && (dt > 120 || km / Math.max(dt / 3600, 1e-6) > 150);
+  };
   const groups = [];
   smooth.forEach((v, i) => {
-    const bin = Math.min(12, Math.floor((v / top) * 12));
+    const gap = isGap(i);
+    const bin = gap ? -1 : Math.min(12, Math.floor((v / top) * 12));
     const a = [raw[i][1], raw[i][2]], b = [raw[i + 1][1], raw[i + 1][2]];
     const last = groups[groups.length - 1];
     if (last && last.bin === bin) last.path.push(b);
-    else groups.push({ bin, color: speedColor(((bin + 0.5) / 12) * 60), path: [a, b] });
+    else groups.push({ bin, gap, color: gap ? '#8a8f98' : speedColor(((bin + 0.5) / 12) * 60), path: [a, b] });
   });
   const lg = document.getElementById('legend-range');
   if (lg) lg.textContent = `0 · ${Math.round(top / 2)} · ${top}+ km/h`;
@@ -942,13 +951,22 @@ async function drawKakao(pts, opt = {}) {
     if (!pts.length) return;
     const path = pts.map(p => new kakao.maps.LatLng(p[0], p[1]));
     const groups = speedGroups(opt.raw);
-    kshapes.push(new kakao.maps.Polyline({ map: kmap, path, strokeWeight: 9, strokeColor: '#ffffff', strokeOpacity: 0.9 }));
-    if (groups.length) groups.forEach(g => kshapes.push(new kakao.maps.Polyline({ map: kmap, path: g.path.map(p => new kakao.maps.LatLng(p[0], p[1])), strokeWeight: 6, strokeColor: g.color, strokeOpacity: 1 })));
-    else kshapes.push(new kakao.maps.Polyline({ map: kmap, path, strokeWeight: 6, strokeColor: '#3e7bfa', strokeOpacity: 0.9 }));
+    const ll = (g) => g.path.map(p => new kakao.maps.LatLng(p[0], p[1]));
+    if (groups.length) {
+      groups.filter(g => !g.gap).forEach(g => kshapes.push(new kakao.maps.Polyline({ map: kmap, path: ll(g), strokeWeight: 9, strokeColor: '#ffffff', strokeOpacity: 0.9 })));
+      groups.forEach(g => kshapes.push(new kakao.maps.Polyline(g.gap
+        ? { map: kmap, path: ll(g), strokeWeight: 3, strokeColor: g.color, strokeOpacity: 0.9, strokeStyle: 'shortdash' }
+        : { map: kmap, path: ll(g), strokeWeight: 6, strokeColor: g.color, strokeOpacity: 1 })));
+    } else {
+      kshapes.push(new kakao.maps.Polyline({ map: kmap, path, strokeWeight: 9, strokeColor: '#ffffff', strokeOpacity: 0.9 }));
+      kshapes.push(new kakao.maps.Polyline({ map: kmap, path, strokeWeight: 6, strokeColor: '#3e7bfa', strokeOpacity: 0.9 }));
+    }
     const label = (pos, text, color) => new kakao.maps.CustomOverlay({ map: kmap, position: pos, yAnchor: 1.6, content: `<div class="lbl" style="border-left:4px solid ${color}">${text}</div>` });
     kshapes.push(label(path[0], '출발', '#3e7bfa'), label(path[path.length - 1], endLabel, '#15171a'));
-    kshapes.push(new kakao.maps.Circle({ map: kmap, center: path[0], radius: 12, strokeWeight: 3, strokeColor: '#fff', fillColor: '#3e7bfa', fillOpacity: 1 }));
-    kshapes.push(new kakao.maps.Circle({ map: kmap, center: path[path.length - 1], radius: 12, strokeWeight: 3, strokeColor: '#fff', fillColor: '#15171a', fillOpacity: 1 }));
+    // 출발/도착 점: 지도 확대와 상관없이 항상 같은 크기(14px). 예전 원은 미터 단위라 확대하면 화면을 가렸다
+    const dot = (pos, color) => new kakao.maps.CustomOverlay({ map: kmap, position: pos, xAnchor: 0.5, yAnchor: 0.5, zIndex: 3,
+      content: `<div style="width:14px;height:14px;border-radius:50%;background:${color};border:3px solid #fff;box-shadow:0 1px 3px rgba(0,0,0,.4)"></div>` });
+    kshapes.push(dot(path[0], '#3e7bfa'), dot(path[path.length - 1], '#15171a'));
     if (!fit) return;
     const b = new kakao.maps.LatLngBounds(); path.forEach(p => b.extend(p));
     path.length > 1 ? kmap.setBounds(b, 40, 40, 40, 40) : kmap.setCenter(path[0]);
@@ -971,10 +989,15 @@ function drawLeaflet(pts, opt = {}) {
     if (layer) layer.remove();
     layer = L.layerGroup().addTo(map);
     if (pts.length) {
-      const line = L.polyline(pts, { color: '#ffffff', weight: 8, opacity: .9 }).addTo(layer);
+      const line = L.polyline(pts, { opacity: 0 }).addTo(layer);
       const groups = speedGroups(opt.raw);
-      if (groups.length) groups.forEach(g => L.polyline(g.path, { color: g.color, weight: 5, opacity: 1 }).addTo(layer));
-      else L.polyline(pts, { color: '#3e7bfa', weight: 5, opacity: .9 }).addTo(layer);
+      if (groups.length) {
+        groups.filter(g => !g.gap).forEach(g => L.polyline(g.path, { color: '#ffffff', weight: 8, opacity: .9 }).addTo(layer));
+        groups.forEach(g => L.polyline(g.path, g.gap ? { color: g.color, weight: 3, opacity: .9, dashArray: '4 6' } : { color: g.color, weight: 5, opacity: 1 }).addTo(layer));
+      } else {
+        L.polyline(pts, { color: '#ffffff', weight: 8, opacity: .9 }).addTo(layer);
+        L.polyline(pts, { color: '#3e7bfa', weight: 5, opacity: .9 }).addTo(layer);
+      }
       L.circleMarker(pts[0], { radius: 7, color: '#fff', weight: 2, fillColor: '#3e7bfa', fillOpacity: 1 }).bindTooltip('출발').addTo(layer);
       L.circleMarker(pts[pts.length - 1], { radius: 7, color: '#fff', weight: 2, fillColor: '#15171a', fillOpacity: 1 }).bindTooltip(endLabel).addTo(layer);
       if (fit) pts.length > 1 ? map.fitBounds(line.getBounds(), { padding: [30, 30] }) : map.setView(pts[0], 16);
