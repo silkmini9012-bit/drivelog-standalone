@@ -13,6 +13,8 @@ jobs:
       - name: 단위 테스트
         working-directory: server/app
         run: npm install --no-audit --no-fund && npm test
+      - name: 텔레메트리 이미지가 지원하는 CPU 종류
+        run: docker manifest inspect tesla/fleet-telemetry:v0.10.0 | grep -E '"architecture"' || true
       - name: 도커 이미지 빌드 (tesla-jws 포함)
         working-directory: server
         run: |
