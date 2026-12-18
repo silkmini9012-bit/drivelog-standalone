@@ -64,19 +64,19 @@ INST=$(q compute instance list -c "$T" --display-name $NAME --lifecycle-state RU
 if [ -z "$INST" ] || [ "$INST" = "None" ]; then
   UD=$(printf '#!/bin/bash\ncurl -fsSL https://raw.githubusercontent.com/silkmini9012-bit/drivelog-standalone/main/server/install.sh | bash -s -- %s > /var/log/drivelog-install.log 2>&1\n' "$EMAIL" | base64 -w0)
   META=$(python3 -c 'import json,sys; print(json.dumps({"ssh_authorized_keys": sys.argv[1], "user_data": sys.argv[2]}))' "$SSH_KEY" "$UD")
-  for i in $(seq 1 60); do
+  for i in $(seq 1 720); do
     if [ $((i % 2)) -eq 1 ]; then SHAPE=VM.Standard.E2.1.Micro; IMG=$IMG_X86; CFG=(); else SHAPE=VM.Standard.A1.Flex; IMG=$IMG_ARM; CFG=(--shape-config '{"ocpus":1,"memoryInGBs":6}'); fi
     if OUT=$(oci compute instance launch -c "$T" --availability-domain "$AD" --shape $SHAPE "${CFG[@]}" --subnet-id "$SUB" --image-id "$IMG" \
       --assign-public-ip true --display-name $NAME --metadata "$META" --wait-for-state RUNNING --query data.id --raw-output 2>&1); then
       INST=$(echo "$OUT" | grep -o 'ocid1.instance[^" ]*' | head -1); break
     fi
     if echo "$OUT" | grep -q -E 'TooManyRequests|Out of host capacity|InternalError'; then
-      echo "$(date +%H:%M) $SHAPE: $(echo "$OUT" | grep -o -E 'TooManyRequests|Out of host capacity|InternalError' | head -1) → 잠시 뒤 다시 ($i/60)"; sleep 30
+      echo "$(date +%H:%M) $SHAPE: $(echo "$OUT" | grep -o -E 'TooManyRequests|Out of host capacity|InternalError' | head -1) → 잠시 뒤 다시 ($i)"; sleep 30
     else
       echo "$OUT"; echo "❌ 서버를 못 만들었어요"; exit 1
     fi
   done
-  [ -n "${INST:-}" ] || { echo "❌ 1시간 동안 빈자리가 안 났어요. 나중에 다시 실행하세요."; exit 1; }
+  [ -n "${INST:-}" ] || { echo "❌ 오래 기다려도 빈자리가 안 났어요. 나중에 다시 실행하세요."; exit 1; }
 fi
 
 say "6/6 공인 IP"
