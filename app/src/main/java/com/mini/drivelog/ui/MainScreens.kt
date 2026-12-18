@@ -517,6 +517,8 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
         InfoCard {
             if (Prefs.serverHost.isNotBlank()) {
                 RealtimeSignalCard(autoTry = false)
+            } else if (com.mini.drivelog.data.SignalServer.DEFAULT_BASE.contains("PLACEHOLDER")) {
+                Text("🚗 출발 즉시 알림은 서버 준비 중이에요.", fontSize = 17.sp)
             } else {
                 Text(
                     "🚗 출발하자마자 알림을 받으려면\n'처음 설정 다시 하기'를 눌러주세요.\n(새 방식은 GitHub가 필요 없어요)",
@@ -573,6 +575,8 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
             ) { Text("서버 연결 해제 (서버 정보 삭제)", fontSize = 17.sp) }
         }
         Spacer(Modifier.height(16.dp))
+        Text("마지막으로 받은 차 정보: ${Prefs.lastDataSections.ifBlank { "아직 없음" }}", fontSize = 14.sp)
+        Spacer(Modifier.height(8.dp))
         Text("배터리 크기 (모르면 그대로 두세요)", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
         Spacer(Modifier.height(6.dp))
         Row(verticalAlignment = Alignment.CenterVertically) {

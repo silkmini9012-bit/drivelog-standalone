@@ -161,11 +161,17 @@ object TeslaApi {
      * 차가 자고 있으면 408 TeslaApiException이 던져진다.
      */
     suspend fun vehicleData(vin: String): VehicleSnapshot {
+        // 세미콜론은 반드시 %3B로 보낸다. 그대로 보내면 테슬라가 첫 항목(drive_state)만 돌려줘서
+        // 위치·배터리·주행거리(odometer)가 통째로 빠졌다 (4.0 실제 기록: 거리 0, 배터리 -, 위치 없음)
         val url = "$fleetBase/api/1/vehicles/$vin/vehicle_data" +
-            "?endpoints=drive_state;charge_state;vehicle_state;location_data"
+            "?endpoints=drive_state%3Bcharge_state%3Bvehicle_state%3Blocation_data"
         val json = getJson(url)
         val r = json.optJSONObject("response")
             ?: throw TeslaApiException(0, "vehicle_data 응답이 비어 있습니다.")
+        // 진단용: 어떤 묶음이 왔는지만 기록 (값은 저장 안 함)
+        Prefs.lastDataSections = listOf("drive_state", "charge_state", "vehicle_state")
+            .joinToString(" ") { k -> if (r.has(k)) "$k✓" else "$k✗" } +
+            " 위치" + (if (r.optJSONObject("drive_state")?.isNull("latitude") == false) "✓" else "✗")
         val drive = r.optJSONObject("drive_state") ?: JSONObject()
         val charge = r.optJSONObject("charge_state") ?: JSONObject()
         val vehicle = r.optJSONObject("vehicle_state") ?: JSONObject()

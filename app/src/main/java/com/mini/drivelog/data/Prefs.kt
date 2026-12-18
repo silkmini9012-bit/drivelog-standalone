@@ -159,6 +159,11 @@ object Prefs {
         get() = plain.getFloat("last_odometer_km", -1f).toDouble()
         set(v) = plain.edit().putFloat("last_odometer_km", v.toFloat()).apply()
 
+    /** 진단: 마지막 vehicle_data에 어떤 묶음이 왔는지 (예: drive_state✓ charge_state✗ …) */
+    var lastDataSections: String
+        get() = plain.getString("last_data_sections", "") ?: ""
+        set(v) = plain.edit().putString("last_data_sections", v).apply()
+
     var lastError: String
         get() = plain.getString("last_error", "") ?: ""
         set(v) = plain.edit().putString("last_error", v).apply()
