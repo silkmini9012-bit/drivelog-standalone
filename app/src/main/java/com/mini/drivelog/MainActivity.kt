@@ -54,6 +54,11 @@ class MainActivity : ComponentActivity() {
             val state = data.getQueryParameter("state")
             val error = data.getQueryParameter("error")
             AuthCallbackBus.deliver(code = code, state = state, error = error)
+        } else if (data.scheme == "drivelog" && data.host == "ntfy") {
+            data.getQueryParameter("topic")?.let { com.mini.drivelog.data.Prefs.ntfyTopic = it }
+            data.getQueryParameter("server")?.let { com.mini.drivelog.data.Prefs.ntfyServer = it }
+            com.mini.drivelog.service.PollService.start(this)
+            android.widget.Toast.makeText(this, "PC 알림 받기를 켰어요", android.widget.Toast.LENGTH_LONG).show()
         }
     }
 }

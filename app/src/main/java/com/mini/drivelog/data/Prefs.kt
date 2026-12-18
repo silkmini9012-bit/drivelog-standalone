@@ -164,6 +164,20 @@ object Prefs {
         get() = plain.getString("last_data_sections", "") ?: ""
         set(v) = plain.edit().putString("last_data_sections", v).apply()
 
+    /** PC 알림(ntfy) 받기: 주제 이름. 비어 있으면 안 받음 */
+    var ntfyTopic: String
+        get() = plain.getString("ntfy_topic", "") ?: ""
+        set(v) = plain.edit().putString("ntfy_topic", v.trim()).apply()
+
+    var ntfyServer: String
+        get() = plain.getString("ntfy_server", "https://ntfy.sh") ?: "https://ntfy.sh"
+        set(v) = plain.edit().putString("ntfy_server", v.trim().trimEnd('/')).apply()
+
+    /** 마지막으로 받은 ntfy 메시지 id (다시 연결할 때 놓친 것만 받기) */
+    var ntfyLastId: String
+        get() = plain.getString("ntfy_last_id", "") ?: ""
+        set(v) = plain.edit().putString("ntfy_last_id", v).apply()
+
     var lastError: String
         get() = plain.getString("last_error", "") ?: ""
         set(v) = plain.edit().putString("last_error", v).apply()

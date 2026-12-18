@@ -515,6 +515,32 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
 
         Spacer(Modifier.height(8.dp))
         InfoCard {
+            var topic by remember { mutableStateOf(Prefs.ntfyTopic) }
+            var saved by remember { mutableStateOf(Prefs.ntfyTopic.isNotBlank()) }
+            Text(
+                if (saved) "🔔 PC 출발·주차 알림: 이 앱으로 받는 중 ✅" else "🔔 PC 출발·주차 알림을 이 앱으로 받기",
+                fontWeight = FontWeight.Bold, fontSize = 18.sp
+            )
+            Text("PC 테슬라 알림의 ntfy 주제 이름을 넣으세요.", fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp))
+            OutlinedTextField(
+                value = topic,
+                onValueChange = { topic = it.trim(); saved = false },
+                singleLine = true,
+                placeholder = { Text("예: tesla-xxxxxxxx") },
+                modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+            )
+            Button(
+                onClick = {
+                    Prefs.ntfyTopic = topic
+                    Prefs.ntfyLastId = ""
+                    saved = topic.isNotBlank()
+                    com.mini.drivelog.service.PollService.start(context)
+                },
+                modifier = Modifier.fillMaxWidth().height(56.dp).padding(top = 6.dp)
+            ) { Text(if (topic.isBlank()) "끄기" else "저장하고 켜기", fontSize = 17.sp) }
+        }
+        Spacer(Modifier.height(8.dp))
+        InfoCard {
             if (Prefs.serverHost.isNotBlank()) {
                 RealtimeSignalCard(autoTry = false)
             } else if (com.mini.drivelog.data.SignalServer.DEFAULT_BASE.contains("PLACEHOLDER")) {

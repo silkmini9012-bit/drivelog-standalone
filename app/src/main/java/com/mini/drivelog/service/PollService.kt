@@ -63,6 +63,7 @@ class PollService : Service() {
     // 서버 신호가 오면 기다리던 폴링을 바로 깨운다
     private val wakeups = Channel<Unit>(Channel.CONFLATED)
     private var signalJob: Job? = null
+    private var ntfyJob: Job? = null
     private var eventSource: EventSource? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -89,6 +90,9 @@ class PollService : Service() {
         }
         if (signalJob?.isActive != true) {
             signalJob = scope.launch { signalLoop() }
+        }
+        if (ntfyJob?.isActive != true) {
+            ntfyJob = scope.launch { ntfyLoop() }
         }
         return START_STICKY
     }
@@ -242,18 +246,76 @@ class PollService : Service() {
         }
     }
 
-    private fun alert(title: String, text: String) {
+    /**
+     * PC(테슬라 알림 프로그램)가 ntfy로 보내는 출발/주차 알림을 이 앱이 직접 받는다.
+     * → ntfy 앱 없이 이 앱 알림으로 뜨고, 출발이면 바로 기록 시작(30초 간격 조회).
+     */
+    private suspend fun ntfyLoop() {
+        var backoff = 5_000L
+        while (scope.isActive) {
+            val topic = Prefs.ntfyTopic
+            if (topic.isBlank()) {
+                delay(30_000L)
+                continue
+            }
+            try {
+                val since = Prefs.ntfyLastId.ifBlank { "" }
+                val url = "${Prefs.ntfyServer}/$topic/json" + if (since.isNotBlank()) "?since=$since" else ""
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    SignalServer.streamClient.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { res ->
+                        if (!res.isSuccessful) throw java.io.IOException("ntfy ${res.code}")
+                        backoff = 5_000L
+                        val src = res.body!!.source()
+                        while (scope.isActive && Prefs.ntfyTopic == topic) {
+                            val line = src.readUtf8Line() ?: break
+                            val j = runCatching { org.json.JSONObject(line) }.getOrNull() ?: continue
+                            if (j.optString("event") != "message") continue
+                            Prefs.ntfyLastId = j.optString("id")
+                            onPcAlert(j.optString("title"), j.optString("message"), j.optString("click").ifBlank { null })
+                        }
+                    }
+                }
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // 끊기면 잠시 뒤 다시 연결
+            }
+            delay(backoff)
+            backoff = (backoff * 2).coerceAtMost(2 * 60_000L)
+        }
+    }
+
+    private fun onPcAlert(title: String, message: String, click: String?) {
+        if (title.contains("출발")) {
+            Prefs.lastSignalAt = System.currentTimeMillis()
+            wasActive = true
+            wakeups.trySend(Unit)
+        } else if (title.contains("주차")) {
+            Prefs.lastSignalAt = System.currentTimeMillis()
+            wakeups.trySend(Unit)
+        }
+        alert(title.ifBlank { "DriveLog" }, message, click)
+    }
+
+    private fun alert(title: String, text: String, click: String? = null) {
         val manager = getSystemService(NotificationManager::class.java)
+        // 알림을 누르면: 지도 링크가 있으면 카카오맵 앱으로, 없으면 이 앱으로
+        val target = click?.let { android.net.Uri.parse(it) }
+            ?.let { com.mini.drivelog.ui.kakaoMapAppUri(it) ?: it }
+            ?.let { Intent(Intent.ACTION_VIEW, it) }
+            ?.takeIf { it.resolveActivity(packageManager) != null }
+            ?: Intent(this, MainActivity::class.java)
         val openIntent = PendingIntent.getActivity(
-            this, 1, Intent(this, MainActivity::class.java),
+            this, (System.currentTimeMillis() % 100000).toInt(), target,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         manager.notify(
-            ALERT_ID,
+            (System.currentTimeMillis() % 100000).toInt() + ALERT_ID,
             NotificationCompat.Builder(this, ALERT_CHANNEL_ID)
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation)
                 .setContentTitle(title)
                 .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
                 .setContentIntent(openIntent)
                 .setAutoCancel(true)
                 .setPriority(NotificationCompat.PRIORITY_HIGH)
