@@ -1,0 +1,33 @@
+name: server
+on:
+  push:
+    paths: ["server/**", ".github/workflows/server.yml"]
+  workflow_dispatch:
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - name: 단위 테스트
+        working-directory: server/app
+        run: npm install --no-audit --no-fund && npm test
+      - name: 도커 이미지 빌드 (tesla-jws 포함)
+        working-directory: server
+        run: |
+          BASE_DOMAIN=1-2-3-4.sslip.io ACME_EMAIL=a@b.c docker compose build app
+          docker run --rm --entrypoint sh drivelog-signal-app -c 'tesla-jws 2>&1 | head -3; which tesla-jws'
+      - name: 전체 실행 (텔레메트리 서버가 우리 인증서로 뜨는지)
+        working-directory: server
+        run: |
+          printf 'BASE_DOMAIN=1-2-3-4.sslip.io\nACME_EMAIL=a@b.c\n' > .env
+          docker compose up -d app mosquitto
+          sleep 8
+          docker compose up -d telemetry
+          sleep 10
+          docker compose ps
+          docker compose logs telemetry | tail -20
+          docker compose ps telemetry | grep -q -i "up" 
+          echo | openssl s_client -connect 127.0.0.1:8443 -servername 1-2-3-4.sslip.io 2>/dev/null | openssl x509 -noout -subject -ext subjectAltName
+          docker compose exec -T app wget -qO- http://localhost:8080/health

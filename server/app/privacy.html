@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DriveLog 개인정보 처리방침</title>
+<style>body{font-family:system-ui,sans-serif;max-width:680px;margin:0 auto;padding:24px 20px 60px;line-height:1.7;color:#222;font-size:17px}h1{font-size:24px}h2{font-size:19px;margin-top:28px}table{border-collapse:collapse;width:100%}td,th{border:1px solid #ccc;padding:8px;vertical-align:top;text-align:left}th{background:#f3f3f3}.box{background:#eef6ee;border-radius:10px;padding:14px 16px}</style>
+</head><body>
+<h1>DriveLog 개인정보 처리방침</h1>
+<p class="box"><b>요약</b> · 이 서버는 <b>차의 위치를 받지도, 저장하지도 않습니다.</b> 차가 보내는 것은 "기어가 P인지 D인지"뿐이고, 서버는 이것으로 "출발/주차" 신호만 폰에 보냅니다. 주행 경로와 기록은 테슬라에서 <b>사용자의 폰으로 직접</b> 받아 <b>폰에만</b> 저장됩니다.</p>
+
+<h2>1. 서버가 처리하는 정보</h2>
+<table>
+<tr><th>항목</th><th>목적</th><th>보관</th></tr>
+<tr><td>차량 기어 상태(P/D/R/N)</td><td>출발·주차 신호 판단</td><td>저장하지 않음 (메모리에서 즉시 처리)</td></tr>
+<tr><td>차대번호(VIN)의 해시값<br>(원래 번호는 저장하지 않음)</td><td>어느 차의 신호인지 구분</td><td>앱 연결 해제 시 즉시 삭제</td></tr>
+<tr><td>마지막 신호 종류와 시각<br>(예: "주차, 14:02")</td><td>앱을 다시 켰을 때 현재 상태 표시</td><td>다음 신호로 덮어씀</td></tr>
+<tr><td>기기 연결 키(해시), 테슬라 앱용 공개/개인 키</td><td>본인 기기 확인, 테슬라 차량 설정 서명</td><td>앱 연결 해제 시 즉시 삭제</td></tr>
+</table>
+<p>테슬라 로그인 정보(토큰)는 차량 설정을 보내는 순간에만 쓰고 서버에 저장하지 않습니다. <b>위치, 속도, 배터리, 주행 경로는 서버로 오지 않도록</b> 차량 설정에서 처음부터 빼 두었습니다.</p>
+
+<h2>2. 보관 기간과 파기</h2>
+<p>앱의 <b>설정 → 서버 연결 해제</b>를 누르면 위 정보가 즉시 삭제됩니다. 앱을 지우는 등으로 90일 동안 접속이 없으면 자동 삭제됩니다.</p>
+
+<h2>3. 국외 이전</h2>
+<p>서버는 Oracle Cloud <b>일본 도쿄 리전</b>에 있습니다. 위 1번 정보가 서버에 저장되며, 앱 첫 화면에서 동의를 받습니다. 동의하지 않으면 서버를 쓰지 않는 방식(실시간 출발 알림 없음)으로 앱을 쓸 수 있습니다.</p>
+
+<h2>4. 제3자 제공</h2>
+<p>제3자에게 제공하지 않습니다. 운영자도 다른 사용자의 차가 어디에 있는지 알 수 없습니다. 서버에 위치가 없기 때문입니다.</p>
+
+<h2>5. 운전자 안내</h2>
+<p>다른 사람이 운전하는 차에 이 앱을 연결하면, 그 운전자에게 출발·주차가 기록된다는 사실을 알려 주세요.</p>
+
+<h2>6. 문의</h2>
+<p>운영자 이메일: silkmini9012@gmail.com</p>
+<p style="color:#777;font-size:14px">시행일: 2026년 12월 18일</p>
+</body></html>

@@ -1,0 +1,9 @@
+{
+  "name": "drivelog-signal",
+  "version": "1.0.0",
+  "private": true,
+  "description": "DriveLog 신호 서버: 차의 기어(P/D/R/N)만 받아 폰에 출발/주차 신호를 보냄. 위치는 받지도 저장하지도 않음",
+  "main": "server.js",
+  "scripts": { "start": "node server.js", "test": "node test/server.test.js" },
+  "dependencies": { "mqtt": "^5.10.1" }
+}

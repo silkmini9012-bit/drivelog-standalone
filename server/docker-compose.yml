@@ -1,0 +1,42 @@
+name: drivelog-signal
+# 차 → :8443 (텔레메트리, 기어만) → mosquitto → app → 폰 (출발/주차 신호)
+# 폰·테슬라 → :443 (Caddy, 자동 HTTPS) → app
+services:
+  caddy:
+    image: caddy:2
+    ports: ["80:80", "443:443"]
+    environment:
+      - BASE_DOMAIN=${BASE_DOMAIN}
+      - ACME_EMAIL=${ACME_EMAIL}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./caddy-data:/data
+    depends_on: [app]
+    restart: unless-stopped
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    volumes:
+      - ./mosquitto/mosquitto.conf:/mosquitto/config/mosquitto.conf:ro
+    restart: unless-stopped
+
+  telemetry:
+    image: tesla/fleet-telemetry:v0.10.0
+    command: ["/fleet-telemetry", "-config", "/etc/fleet-telemetry/config.json"]
+    user: "0:0"
+    ports: ["8443:4443"]
+    volumes:
+      - ./data/telemetry:/etc/fleet-telemetry:ro
+    depends_on: [mosquitto, app]
+    restart: unless-stopped
+
+  app:
+    build: ./app
+    environment:
+      - BASE_DOMAIN=${BASE_DOMAIN}
+      - DATA_DIR=/data
+      - MQTT_URL=mqtt://mosquitto:1883
+    volumes:
+      - ./data:/data
+    depends_on: [mosquitto]
+    restart: unless-stopped
