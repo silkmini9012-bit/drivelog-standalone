@@ -602,6 +602,12 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
         }
         Spacer(Modifier.height(16.dp))
         Text("마지막으로 받은 차 정보: ${Prefs.lastDataSections.ifBlank { "아직 없음" }}", fontSize = 14.sp)
+        val pmgr = context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+        Text(
+            "배터리 최적화 예외: " + if (pmgr.isIgnoringBatteryOptimizations(context.packageName)) "켜짐 ✅" else "꺼짐 ⚠ (폰이 잠들면 확인이 늦어져요)",
+            fontSize = 14.sp
+        )
+        Text("최근 확인 기록:\n" + Prefs.diagLog.lines().take(15).joinToString("\n").ifBlank { "아직 없음" }, fontSize = 13.sp, lineHeight = 18.sp)
         Spacer(Modifier.height(8.dp))
         Text("배터리 크기 (모르면 그대로 두세요)", fontWeight = FontWeight.SemiBold, fontSize = 17.sp)
         Spacer(Modifier.height(6.dp))

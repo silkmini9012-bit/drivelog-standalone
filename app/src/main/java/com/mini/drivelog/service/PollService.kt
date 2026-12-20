@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
+import androidx.annotation.RequiresApi
 import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.NotificationCompat
@@ -80,11 +81,15 @@ class PollService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val notification = buildNotification("차량 상태 확인 중…")
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         } else {
             startForeground(NOTIF_ID, notification)
         }
+        instance = this
+        if (intent?.action == ACTION_WAKE) wakeups.trySend(Unit)
         if (loopJob?.isActive != true) {
             loopJob = scope.launch { pollLoop() }
         }
@@ -98,6 +103,7 @@ class PollService : Service() {
     }
 
     override fun onDestroy() {
+        if (instance === this) instance = null
         eventSource?.cancel()
         loopJob?.cancel()
         scope.cancel()
@@ -109,7 +115,6 @@ class PollService : Service() {
         val db = DriveDb.get(this)
         while (scope.isActive) {
             var nextDelayMs = IDLE_INTERVAL_MS
-            wakeLock?.acquire(60_000L)
             try {
                 val vin = Prefs.vin
                 if (vin.isEmpty()) {
@@ -194,9 +199,18 @@ class PollService : Service() {
                     nextDelayMs = ERROR_INTERVAL_MS
                 }
             } finally {
-                if (wakeLock?.isHeld == true) wakeLock?.release()
+                // 주행/충전 중에는 폰이 잠들지 않게 붙잡아 30초 간격을 지킨다 (다음 확인 + 여유 30초)
+                if (wasActive || Prefs.currentDriveId >= 0) {
+                    wakeLock?.acquire(nextDelayMs + 30_000L)
+                } else if (wakeLock?.isHeld == true) {
+                    wakeLock?.release()
+                }
             }
+            diag(nextDelayMs)
+            // 화면이 꺼져 폰이 잠들면 보통 타이머는 멈춘다 → 알람으로 정해진 시각에 폰을 깨운다
+            PollAlarmReceiver.schedule(this, nextDelayMs)
             withTimeoutOrNull(nextDelayMs) { wakeups.receive() }
+            wakeLock?.acquire(60_000L)
         }
     }
 
@@ -409,6 +423,21 @@ class PollService : Service() {
         return null
     }
 
+    /** 진단 기록: 언제 확인했고 뭐라고 나왔는지 (최근 40개). 설정 화면에서 보임 */
+    private fun diag(nextDelayMs: Long) {
+        val line = "${timeNow()} ${Prefs.lastVehicleState.ifBlank { "?" }}" +
+            (if (Prefs.lastError.isNotBlank()) " ⚠" else "") + " → ${nextDelayMs / 1000}초 뒤"
+        Prefs.diagLog = (listOf(line) + Prefs.diagLog.split('\n').filter { it.isNotBlank() }).take(40).joinToString("\n")
+    }
+
+    @RequiresApi(Build.VERSION_CODES.VANILLA_ICE_CREAM)
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        // 시스템이 시간 제한으로 서비스를 끝내려 할 때: 기록을 남기고 곧 다시 시작
+        Prefs.diagLog = "${timeNow()} ⚠ 시스템이 서비스를 멈춤(시간 제한)\n" + Prefs.diagLog
+        PollAlarmReceiver.schedule(this, 60_000L)
+        stopSelf()
+    }
+
     private fun signalOn(): Boolean = SignalServer.isRegistered() && Prefs.telemetryExp > 0L
     private fun idleInterval(): Long = if (signalOn()) SIGNAL_IDLE_INTERVAL_MS else IDLE_INTERVAL_MS
     private fun asleepInterval(): Long = if (signalOn()) SIGNAL_IDLE_INTERVAL_MS else ASLEEP_INTERVAL_MS
@@ -480,6 +509,8 @@ class PollService : Service() {
     companion object {
         private const val CHANNEL_ID = "drivelog_poll"
         private const val NOTIF_ID = 1001
+        const val ACTION_WAKE = "com.mini.drivelog.WAKE"
+        @Volatile var instance: PollService? = null
         private const val ALERT_CHANNEL_ID = "drivelog_alert"
         private const val ALERT_ID = 1002
 

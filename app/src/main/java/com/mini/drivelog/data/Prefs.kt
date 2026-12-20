@@ -178,6 +178,11 @@ object Prefs {
         get() = plain.getString("ntfy_last_id", "") ?: ""
         set(v) = plain.edit().putString("ntfy_last_id", v).apply()
 
+    /** 진단: 최근 확인 기록 (줄바꿈으로 구분, 최신이 위) */
+    var diagLog: String
+        get() = plain.getString("diag_log", "") ?: ""
+        set(v) = plain.edit().putString("diag_log", v).apply()
+
     var lastError: String
         get() = plain.getString("last_error", "") ?: ""
         set(v) = plain.edit().putString("last_error", v).apply()
