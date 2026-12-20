@@ -16,6 +16,12 @@ import com.mini.drivelog.data.Prefs
 
 @Composable
 fun AppRoot() {
+    // 이미 로그인·차 연결이 끝난 사람은 설정 단계를 다시 보여주지 않는다
+    if (!Prefs.setupDone && Prefs.refreshToken.isNotBlank() && Prefs.vin.isNotBlank()) {
+        Prefs.setupDone = true
+        Prefs.serviceEnabled = true
+        com.mini.drivelog.service.PollService.start(androidx.compose.ui.platform.LocalContext.current)
+    }
     var showWizard by remember { mutableStateOf(!Prefs.setupDone) }
     // 설정이 끝나면 PC 앱과 같은 주행 기록 화면을 보여준다. ⚙로 예전 설정 화면에 들어간다.
     var showSettings by remember { mutableStateOf(false) }

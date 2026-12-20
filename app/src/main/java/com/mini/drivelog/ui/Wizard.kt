@@ -1012,7 +1012,24 @@ fun WizardScreen(onDone: () -> Unit) {
                         )
                     }
                 }
-                PrimaryButton("👉 동의하고 시작하기") { go(1) }
+                val hasLogin = Prefs.refreshToken.isNotBlank() && Prefs.vin.isNotBlank()
+                val hasTeslaApp = Prefs.clientId.isNotBlank() && Prefs.clientSecret.isNotBlank() && Prefs.partnerRegistered
+                if (hasLogin) {
+                    // 이미 다 연결된 사람: 처음부터 다시 할 필요 없음
+                    PrimaryButton("✅ 이미 연결돼 있어요 · 기록 화면으로") {
+                        Prefs.setupDone = true
+                        Prefs.serviceEnabled = true
+                        PollService.start(context)
+                        onDone()
+                    }
+                    SecondaryButton("처음부터 다시 설정하기") { go(1) }
+                } else if (hasTeslaApp) {
+                    // 테슬라 개발자 앱은 이미 있음 → 로그인만 다시
+                    PrimaryButton("👉 테슬라 로그인만 다시 하기") { go(10) }
+                    SecondaryButton("처음부터 다시 설정하기") { go(1) }
+                } else {
+                    PrimaryButton("👉 동의하고 시작하기") { go(1) }
+                }
                 Text(
                     "중간에 앱을 꺼도 다음에 그 자리부터 이어서 해요.",
                     fontSize = 16.sp,
