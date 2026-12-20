@@ -12,8 +12,8 @@ android {
         applicationId = "com.mini.drivelog"
         minSdk = 26
         targetSdk = 35
-        versionCode = 45
-        versionName = "5.2.1"
+        versionCode = 46
+        versionName = "5.2.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

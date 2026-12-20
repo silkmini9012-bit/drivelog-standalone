@@ -444,7 +444,7 @@ fun WizardScreen(onDone: () -> Unit) {
     LaunchedEffect(screen) {
         autoOpenAttemptedSteps.keys.retainAll(setOf(screen))
         // 예전 GitHub 단계에 멈춰 있던 사용자는 서버 연결 단계로 보낸다
-        if (screen in 2..7) {
+        if (screen in 2..7 && SignalServer.ready) {
             go(1)
             return@LaunchedEffect
         }
@@ -998,14 +998,14 @@ fun WizardScreen(onDone: () -> Unit) {
                 PrepRow("🔐", "테슬라 2단계 인증 켜기", "테슬라 앱 → 계정 설정 → 보안 → '다단계 인증'을 켜두세요. 로그인할 때 6자리 숫자를 물어봐요")
                 PrepRow("💳", "해외 결제되는 카드", "테슬라가 카드 등록을 요구해요. 매달 10달러까지는 무료라 보통 돈이 안 나가요")
                 Spacer(Modifier.height(16.dp))
-                Text(
+                if (SignalServer.ready) Text(
                     "출발·주차 알림을 위해 앱이 DriveLog 서버(일본 도쿄)를 써요.\n서버에는 차의 기어 상태(P/D)만 가고, 위치는 가지 않아요.",
                     fontSize = 16.sp,
                     lineHeight = 23.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
                 )
-                SecondaryButton("개인정보 처리방침 보기") {
+                if (SignalServer.ready) SecondaryButton("개인정보 처리방침 보기") {
                     runCatching {
                         context.startActivity(
                             android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse("${SignalServer.baseUrl}/privacy"))
@@ -1028,7 +1028,7 @@ fun WizardScreen(onDone: () -> Unit) {
                     PrimaryButton("👉 테슬라 로그인만 다시 하기") { go(10) }
                     SecondaryButton("처음부터 다시 설정하기") { go(1) }
                 } else {
-                    PrimaryButton("👉 동의하고 시작하기") { go(1) }
+                    PrimaryButton(if (SignalServer.ready) "👉 동의하고 시작하기" else "👉 준비됐어요, 시작하기") { go(1) }
                 }
                 Text(
                     "중간에 앱을 꺼도 다음에 그 자리부터 이어서 해요.",
@@ -1040,7 +1040,34 @@ fun WizardScreen(onDone: () -> Unit) {
             }
 
             // ------------------------------------------------ 1. 서버 연결 (자동, GitHub 필요 없음)
-            1 -> {
+            1 -> if (!SignalServer.ready) {
+                // 서버가 아직 없을 때: 예전 방식(GitHub에 공개키 올리기)으로 진행
+                StepHeader(2, TOTAL_SCREENS, "준비하고 있어요", "")
+                var ready by remember { mutableStateOf(Prefs.publicKeyPem.isNotEmpty()) }
+                LaunchedEffect(Unit) {
+                    if (!ready) {
+                        delay(600)
+                        val pair = KeyManager.generate()
+                        Prefs.publicKeyPem = pair.publicKeyPem
+                        Prefs.privateKeyPem = pair.privateKeyPem
+                        Prefs.partnerRegistered = false
+                        ready = true
+                    }
+                }
+                if (ready) {
+                    Explain("준비 끝났어요 ✅")
+                    LaunchedEffect(Unit) {
+                        delay(600)
+                        if (screen == 1) go(2)
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    PrimaryButton("👉 다음") { go(2) }
+                } else {
+                    Spacer(Modifier.height(24.dp))
+                    CircularProgressIndicator(modifier = Modifier.size(56.dp))
+                    Explain("잠시만 기다려 주세요…")
+                }
+            } else {
                 StepHeader(2, TOTAL_SCREENS, "준비하고 있어요", "")
                 // 0: 진행 중, 1: 끝, -1: 실패
                 var state by remember { mutableIntStateOf(0) }
@@ -1953,7 +1980,7 @@ fun WizardScreen(onDone: () -> Unit) {
                     onDispose { activity?.lifecycle?.removeObserver(observer) }
                 }
                 Spacer(Modifier.height(12.dp))
-                RealtimeSignalCard()
+                if (SignalServer.ready) RealtimeSignalCard()
                 Spacer(Modifier.height(16.dp))
                 if (!batteryOk) {
                     Explain("기록이 빠지지 않게\n아래 버튼을 누르고\n허용을 눌러주세요.")
@@ -2000,7 +2027,7 @@ fun WizardScreen(onDone: () -> Unit) {
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             if (screen > 0) {
-                TextButton(onClick = { go(if (screen == 8) 0 else screen - 1) }) {
+                TextButton(onClick = { go(if (screen == 8 && SignalServer.ready) 0 else screen - 1) }) {
                     Text("← 뒤로", fontSize = 18.sp)
                 }
             } else {

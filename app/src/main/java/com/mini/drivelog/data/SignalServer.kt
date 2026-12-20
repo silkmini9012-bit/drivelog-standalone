@@ -21,6 +21,9 @@ object SignalServer {
 
     @Volatile var baseUrl: String = DEFAULT_BASE
 
+    /** 서버 주소가 정해졌는지 (아직이면 예전 GitHub 방식으로 설정) */
+    val ready: Boolean get() = !baseUrl.contains("PLACEHOLDER")
+
     class ServerException(val code: Int, message: String, val reason: String? = null) : Exception(message)
 
     private val client = OkHttpClient.Builder()
