@@ -183,6 +183,10 @@ object Prefs {
         get() = plain.getString("diag_log", "") ?: ""
         set(v) = plain.edit().putString("diag_log", v).apply()
 
+    var statusText: String
+        get() = plain.getString("status_text", "") ?: ""
+        set(v) = plain.edit().putString("status_text", v).apply()
+
     var lastError: String
         get() = plain.getString("last_error", "") ?: ""
         set(v) = plain.edit().putString("last_error", v).apply()

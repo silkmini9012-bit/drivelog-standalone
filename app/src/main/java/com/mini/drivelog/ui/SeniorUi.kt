@@ -75,13 +75,15 @@ fun BigCode(code: String) {
         verticalAlignment = Alignment.CenterVertically
     ) {
         code.split('-').forEachIndexed { i, part ->
-            if (i > 0) Text("  -  ", fontSize = 34.sp, fontWeight = FontWeight.Bold)
+            if (i > 0) Text(" - ", fontSize = 30.sp, fontWeight = FontWeight.Bold)
             Text(
                 part,
-                fontSize = 42.sp,
+                fontSize = 34.sp,
                 fontWeight = FontWeight.Bold,
                 fontFamily = FontFamily.Monospace,
-                letterSpacing = 3.sp,
+                letterSpacing = 1.sp,
+                maxLines = 1,
+                softWrap = false,
                 modifier = Modifier
                     .clip(RoundedCornerShape(10.dp))
                     .background(MaterialTheme.colorScheme.surfaceVariant)

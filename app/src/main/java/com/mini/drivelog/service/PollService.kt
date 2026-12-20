@@ -355,6 +355,7 @@ class PollService : Service() {
             parkedSinceMs = 0L
             if (Prefs.currentDriveId < 0) {
                 Prefs.currentDriveId = db.startDrive(s)
+                alertOnce("🚗 ${Prefs.vehicleName.ifBlank { "내 테슬라" }} 출발", "주행을 기록하고 있어요")
             }
             db.updateDriveProgress(Prefs.currentDriveId, s)
             db.addPosition(Prefs.currentDriveId, s)
@@ -364,6 +365,7 @@ class PollService : Service() {
             if (System.currentTimeMillis() - parkedSinceMs >= PARK_CONFIRM_MS) {
                 db.finishDrive(Prefs.currentDriveId, s, Prefs.batteryCapacityKwh)
                 Prefs.currentDriveId = -1L
+                alertOnce("🅿️ ${Prefs.vehicleName.ifBlank { "내 테슬라" }} 주차", "주행 기록을 저장했어요")
                 parkedSinceMs = 0L
             }
         }
@@ -442,11 +444,19 @@ class PollService : Service() {
     private fun idleInterval(): Long = if (signalOn()) SIGNAL_IDLE_INTERVAL_MS else IDLE_INTERVAL_MS
     private fun asleepInterval(): Long = if (signalOn()) SIGNAL_IDLE_INTERVAL_MS else ASLEEP_INTERVAL_MS
 
+    /** 방금(10분 안) PC·서버에서 같은 알림이 왔으면 또 띄우지 않는다 */
+    private fun alertOnce(title: String, text: String) {
+        if (System.currentTimeMillis() - Prefs.lastSignalAt < 10 * 60_000L) return
+        Prefs.lastSignalAt = System.currentTimeMillis()
+        alert(title, text)
+    }
+
     private fun finishOpenDriveIfAny(db: DriveDb) {
         val driveId = Prefs.currentDriveId
         val s = lastSnapshot
         if (driveId >= 0 && s != null) {
             db.finishDrive(driveId, s, Prefs.batteryCapacityKwh)
+            alertOnce("🅿️ ${Prefs.vehicleName.ifBlank { "내 테슬라" }} 주차", "주행 기록을 저장했어요")
         }
         if (driveId >= 0) Prefs.currentDriveId = -1L
         parkedSinceMs = 0L
@@ -465,12 +475,14 @@ class PollService : Service() {
 
     private fun createChannel() {
         val manager = getSystemService(NotificationManager::class.java)
+        // 안드로이드 규칙상 백그라운드 앱은 알림 1개를 꼭 띄워야 한다 → 가장 조용한 단계(접힌 채, 소리·아이콘 없음)
+        manager.deleteNotificationChannel("drivelog_poll")
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "주행 기록 수집",
-            NotificationManager.IMPORTANCE_LOW
+            "기록 대기 (조용히)",
+            NotificationManager.IMPORTANCE_MIN
         ).apply {
-            description = "테슬라 차량 데이터를 주기적으로 확인합니다."
+            description = "안드로이드가 요구하는 상시 알림이에요. 숨겨도 기록은 계속돼요."
             setShowBadge(false)
         }
         manager.createNotificationChannel(channel)
@@ -489,25 +501,26 @@ class PollService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_mylocation)
-            .setContentTitle("DriveLog 단독")
-            .setContentText(text)
+            .setContentTitle("DriveLog")
+            .setContentText("출발·주차할 때 알려드려요")
             .setContentIntent(openIntent)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setSilent(true)
             .build()
     }
 
+    /** 상태 글은 알림에 띄우지 않고 앱 안(설정 화면)에서만 보여준다 */
     private fun updateStatus(text: String) {
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIF_ID, buildNotification(text))
+        Prefs.statusText = text
     }
 
     private fun timeNow(): String =
         SimpleDateFormat("HH:mm", Locale.KOREA).format(Date())
 
     companion object {
-        private const val CHANNEL_ID = "drivelog_poll"
+        private const val CHANNEL_ID = "drivelog_bg"
         private const val NOTIF_ID = 1001
         const val ACTION_WAKE = "com.mini.drivelog.WAKE"
         @Volatile var instance: PollService? = null
