@@ -29,7 +29,7 @@ jobs:
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: gradle connectedDebugAndroidTest --stacktrace > e2e.log 2>&1 ; code=$? ; adb logcat -d > logcat.txt ; grep -E "What went wrong|tests completed|FAILED" -A6 e2e.log | head -60 ; find app/build/outputs/androidTest-results -name "*.xml" -exec grep -h -A25 "<failure" {} + | head -80 ; grep -E "FATAL|AndroidRuntime|DriveLog" logcat.txt | tail -n 80 ; exit $code
+          script: gradle connectedDebugAndroidTest --stacktrace > e2e.log 2>&1 ; code=$? ; adb logcat -d > logcat.txt ; grep -E "What went wrong|tests completed|FAILED" -A6 e2e.log | head -60 ; find app/build/outputs/androidTest-results -name "*.xml" -exec grep -h -A25 "<failure" {} + | head -80 ; grep -E "E AndroidRuntime|ActivityManager.*(drivelog|Process)|FATAL|SIGSEGV|libc " logcat.txt | grep -v "Zygote\|boot image\|lock profiling" | tail -n 60 ; exit $code
       - name: Upload results
         if: always()
         uses: actions/upload-artifact@v4
