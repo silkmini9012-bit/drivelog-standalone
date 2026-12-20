@@ -999,7 +999,7 @@ fun WizardScreen(onDone: () -> Unit) {
                 PrepRow("💳", "해외 결제되는 카드", "테슬라가 카드 등록을 요구해요. 매달 10달러까지는 무료라 보통 돈이 안 나가요")
                 Spacer(Modifier.height(16.dp))
                 if (SignalServer.ready) Text(
-                    "출발·주차 알림을 위해 앱이 DriveLog 서버(일본 도쿄)를 써요.\n서버에는 차의 기어 상태(P/D)만 가고, 위치는 가지 않아요.",
+                    "출발·주차 알림을 위해 앱이 DriveLog 서버(구글 클라우드, 미국)를 써요.\n서버에는 차의 기어 상태(P/D)만 가고, 위치는 가지 않아요.",
                     fontSize = 16.sp,
                     lineHeight = 23.sp,
                     textAlign = TextAlign.Center,

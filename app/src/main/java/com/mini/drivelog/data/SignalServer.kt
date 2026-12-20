@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
  */
 object SignalServer {
     /** 운영 서버 주소. 서버 IP가 바뀌면 이 값만 바꾸면 된다. */
-    const val DEFAULT_BASE = "https://SERVER_HOST_PLACEHOLDER"
+    const val DEFAULT_BASE = "https://34-169-27-75.sslip.io"
 
     @Volatile var baseUrl: String = DEFAULT_BASE
 
