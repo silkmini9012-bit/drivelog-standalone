@@ -29,7 +29,7 @@ grep -q '^BASE_DOMAIN=' .env || echo "BASE_DOMAIN=$BASE" >> .env
 [ -n "$EMAIL" ] && { sed -i '/^ACME_EMAIL=/d' .env; echo "ACME_EMAIL=$EMAIL" >> .env; }
 chmod 600 .env
 # Oracle Ubuntu 이미지는 iptables로 막혀 있음 → 80, 443, 8443 열기
-for p in 80 443 8443; do iptables -C INPUT -p tcp --dport $p -j ACCEPT 2>/dev/null || iptables -I INPUT 5 -p tcp --dport $p -j ACCEPT; done
+for p in 80 443 8443; do iptables -C INPUT -p tcp --dport $p -j ACCEPT 2>/dev/null || iptables -I INPUT -p tcp --dport $p -j ACCEPT || true; done
 DEBIAN_FRONTEND=noninteractive apt-get install -y -qq iptables-persistent >/dev/null 2>&1 || true
 command -v netfilter-persistent >/dev/null && netfilter-persistent save >/dev/null 2>&1 || true
 
