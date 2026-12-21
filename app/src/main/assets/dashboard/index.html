@@ -54,6 +54,13 @@
   #detail.show { display:flex; }
   #detail .top { position:sticky; top:0; z-index:20; background:var(--bg); display:flex; align-items:center; gap:10px; padding:14px; border-bottom:1px solid var(--line); }
   #detail .top button { background:none; border:0; color:var(--text); font-size:22px; padding:0 6px; }
+  #mapwrap { flex:none; position:relative; }
+  #mapbtns { display:none; position:absolute; right:10px; bottom:10px; z-index:10; flex-direction:column; gap:8px; }
+  #detail.live #mapbtns { display:flex; }
+  #mapbtns button { padding:12px 14px; font-size:15px; font-weight:700; border-radius:12px; border:0; background:#fff; color:#15171a; box-shadow:0 2px 8px rgba(0,0,0,.35); }
+  #mapbtns button.on { background:#3e7bfa; color:#fff; }
+  #detail { padding-bottom:90px; }
+  body { padding-bottom:90px; }
   #map { flex:none; height:72vh; min-height:360px; position:relative; z-index:0; }
   #replay { display:none; flex-direction:column; gap:8px; padding:10px 14px; border-bottom:1px solid var(--line); }
   #replay.on { display:flex; }
@@ -147,7 +154,9 @@
 
 <div id="detail">
   <div class="top"><button onclick="closeDetail()" aria-label="뒤로">←</button><div><div id="dtitle" style="font-weight:700"></div><div class="sub" id="dsub"></div></div></div>
-  <div id="map"></div>
+  <div id="mapwrap"><div id="map"></div>
+    <div id="mapbtns"><button id="btnFollow" onclick="toggleFollow()">🚗 차 따라가기</button><button id="btnMe" onclick="showMe()">📍 내 위치</button></div>
+  </div>
   <div id="legend"><span>🔴 정체</span><div class="bar"></div><span>원활 🟢</span><span id="legend-range" style="margin-left:6px">0 · 30 · 60+ km/h</span></div>
   <div id="replay">
     <div class="rr"><button class="main" id="rpBtn" onclick="rpToggle()">▶ 재생</button><input type="range" id="rpBar" min="0" max="1000" value="0" oninput="rpSeek(this.value / 1000, true)"></div>
@@ -342,12 +351,49 @@ function renderList(list) {
 }
 
 let liveTimer = null, liveFirst = true;
+// ── 실시간 화면: 차 따라가기 · 내(폰) 위치 ── 폰 위치는 이 화면에만 쓰고 어디에도 보내거나 저장하지 않음
+let follow = false, livePts = [], me = null, meWatch = null, meDot = null;
+function centerCar() {
+  if (!kmap || !livePts.length) return;
+  const p = livePts[livePts.length - 1];
+  kmap.setCenter(new kakao.maps.LatLng(p[0], p[1]));
+}
+function toggleFollow() {
+  follow = !follow;
+  document.getElementById('btnFollow').classList.toggle('on', follow);
+  document.getElementById('btnFollow').textContent = follow ? '🚗 따라가는 중' : '🚗 차 따라가기';
+  if (follow) { if (kmap && kmap.getLevel() > 5) kmap.setLevel(4); centerCar(); }
+}
+function stopFollow() { if (follow) toggleFollow(); }
+function startMe() {
+  if (meWatch != null || !navigator.geolocation) return;
+  meWatch = navigator.geolocation.watchPosition(
+    (p) => { me = { lat: p.coords.latitude, lng: p.coords.longitude }; drawMe(); },
+    () => {}, { enableHighAccuracy: true, maximumAge: 5000 });
+}
+function stopMe() {
+  if (meWatch != null) navigator.geolocation.clearWatch(meWatch);
+  meWatch = null; if (meDot) meDot.setMap(null); meDot = null;
+}
+function drawMe() {
+  if (!me || !kmap || typeof kakao === 'undefined') return;
+  const pos = new kakao.maps.LatLng(me.lat, me.lng);
+  if (!meDot) meDot = new kakao.maps.CustomOverlay({ position: pos, xAnchor: 0.5, yAnchor: 0.5, zIndex: 4,
+    content: '<div style="width:18px;height:18px;border-radius:50%;background:#1a73e8;border:3px solid #fff;box-shadow:0 0 0 6px rgba(26,115,232,.25),0 1px 4px rgba(0,0,0,.4)"></div>' });
+  meDot.setPosition(pos); meDot.setMap(kmap);
+}
+function showMe() {
+  stopFollow(); startMe();
+  if (!me) { document.getElementById('btnMe').textContent = '📍 위치 찾는 중…'; setTimeout(() => { document.getElementById('btnMe').textContent = '📍 내 위치'; if (me) showMe(); }, 3000); return; }
+  drawMe(); if (kmap) kmap.setCenter(new kakao.maps.LatLng(me.lat, me.lng));
+}
 
 async function openLive() {
   rpStop(); rpRemoveMarker(); rp = null; document.getElementById('replay').classList.remove('on');
   liveFirst = true;
   pushDetail('#live');
-  document.getElementById('detail').classList.add('show');
+  document.getElementById('detail').classList.add('show', 'live');
+  startMe();
   await refreshLive();
   clearInterval(liveTimer);
   liveTimer = setInterval(refreshLive, 10000);
@@ -380,8 +426,9 @@ async function refreshLive() {
     ['기록된 위치', `${pts.length}개`],
   ];
   document.getElementById('dinfo').innerHTML = rows.map(r => `<div class="row"><span>${r[0]}</span><span>${r[1]}</span></div>`).join('');
-  const fit = liveFirst; liveFirst = false;
-  if (await drawKakao(pts, { endLabel: '현재 위치', fit, raw: t.points })) return;
+  const fit = liveFirst && !follow; liveFirst = false;
+  livePts = pts;
+  if (await drawKakao(pts, { endLabel: '현재 위치', fit, raw: t.points })) { setTimeout(() => { drawMe(); if (follow) centerCar(); }, 80); return; }
   drawLeaflet(pts, { endLabel: '현재 위치', fit, raw: t.points });
 }
 
@@ -394,7 +441,7 @@ function distKm(a, b) {
 }
 
 async function openDetail(id) {
-  clearInterval(liveTimer); liveTimer = null;
+  clearInterval(liveTimer); liveTimer = null; stopMe(); stopFollow(); document.getElementById('detail').classList.remove('live');
   const t = await fetch(`api/trips/${id}`).then(r => r.ok ? r.json() : null).catch(() => null);
   if (!t) return;
   pushDetail(`#trip=${id}`);
@@ -959,7 +1006,7 @@ async function drawKakao(pts, opt = {}) {
   const endLabel = opt.endLabel || '도착', fit = opt.fit !== false;
   if (!(await loadKakao()) || typeof kakao === 'undefined' || !kakao.maps?.Map) return false;
   const el = document.getElementById('map');
-  if (!kmap) { el.innerHTML = ''; kmap = new kakao.maps.Map(el, { center: new kakao.maps.LatLng(37.5665, 126.978), level: 7 }); }
+  if (!kmap) { el.innerHTML = ''; kmap = new kakao.maps.Map(el, { center: new kakao.maps.LatLng(37.5665, 126.978), level: 7 }); kakao.maps.event.addListener(kmap, 'dragstart', stopFollow); }
   kshapes.forEach(o => o.setMap(null)); kshapes = [];
   setTimeout(() => {
     kmap.relayout();
@@ -1028,7 +1075,7 @@ function pushDetail(hash) {
   if (!history.state) history.replaceState({ list: true }, '', location.pathname);
   history.pushState({ detail: true }, '', hash);
 }
-function hideDetail() { rpStop(); clearInterval(liveTimer); liveTimer = null; document.getElementById('detail').classList.remove('show'); }
+function hideDetail() { rpStop(); clearInterval(liveTimer); liveTimer = null; stopMe(); stopFollow(); document.getElementById('detail').classList.remove('show', 'live'); }
 function closeDetail() {
   if (history.state && history.state.detail) return history.back();   // popstate에서 닫힘
   hideDetail(); history.replaceState(null, '', location.pathname);

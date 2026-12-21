@@ -10,7 +10,16 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.Manifest
+import android.content.pm.PackageManager
+import android.webkit.GeolocationPermissions
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -49,6 +58,15 @@ object DashboardDebug {
 @Composable
 fun DashboardScreen(onOpenSettings: () -> Unit) {
     val context = LocalContext.current
+    // 상세/실시간 화면(주소에 #)에서는 설정 버튼을 숨겨 내용을 가리지 않게
+    var showFab by remember { mutableStateOf(true) }
+    // 실시간 지도에 '내 위치'를 그리려면 폰 위치 권한이 필요 (위치는 이 화면에서만 쓰고 어디에도 보내지 않음)
+    val geo = remember { arrayOfNulls<Pair<String, GeolocationPermissions.Callback>>(1) }
+    val locLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+        val ok = res.values.any { it }
+        geo[0]?.let { (origin, cb) -> cb.invoke(origin, ok, false) }
+        geo[0] = null
+    }
     val webView = remember {
         val loader = WebViewAssetLoader.Builder()
             .addPathHandler("/assets/dashboard/api/") { path ->
@@ -64,7 +82,11 @@ fun DashboardScreen(onOpenSettings: () -> Unit) {
         WebView(context).apply {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true // 층 기록·재생 설정 저장 (localStorage)
+            settings.setGeolocationEnabled(true)
             webViewClient = object : WebViewClient() {
+                override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
+                    showFab = url?.contains('#') != true
+                }
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                     loader.shouldInterceptRequest(request.url)
 
@@ -84,6 +106,13 @@ fun DashboardScreen(onOpenSettings: () -> Unit) {
                 }
             }
             webChromeClient = object : WebChromeClient() {
+                override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
+                    val granted = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+                        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                    if (granted) { callback.invoke(origin, true, false); return }
+                    geo[0] = origin to callback
+                    locLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                }
                 override fun onConsoleMessage(m: ConsoleMessage): Boolean {
                     if (m.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
                         DashboardDebug.consoleErrors += "${m.message()} @${m.sourceId()}:${m.lineNumber()}"
@@ -108,7 +137,7 @@ fun DashboardScreen(onOpenSettings: () -> Unit) {
     }
     Box(Modifier.fillMaxSize()) {
         AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize())
-        IconButton(
+        if (showFab) IconButton(
             onClick = onOpenSettings,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
