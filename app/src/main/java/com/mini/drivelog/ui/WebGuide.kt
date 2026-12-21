@@ -882,7 +882,7 @@ fun teslaDevAutofillJs(domain: String): String {
         return false;
       }
       function check(keywordSets) {
-        var boxes = document.querySelectorAll('input[type=checkbox], input[type=radio]');
+        var boxes = document.querySelectorAll('input[type=checkbox]');
         for (var i = 0; i < boxes.length; i++) {
           var t = labelText(boxes[i]).replace(/[\s_-]/g, '');
           for (var k = 0; k < keywordSets.length; k++) {
@@ -926,7 +926,25 @@ fun teslaDevAutofillJs(domain: String): String {
         fill(['website', 'homepage', 'domain', '웹사이트', '홈페이지'], $origin, true);
         pickCountry();
         // OAuth 방식: 인증 코드 + 머신 간
-        check([['machine'], ['머신'], ['기기간'], ['m2m'], ['authorizationcode'], ['인증코드']]);
+        // 라디오(둘 중 하나)는 '인증 코드' 쪽만, 그리고 한 번만 고른다.
+        // 예전에는 두 라디오 글자를 모두 맞는다고 보고 둘 다 계속 눌러서,
+        // 오른쪽 '사물 통신만'이 마지막에 눌려 사용자가 왼쪽을 못 고르게 막았다 (12/21 영상).
+        if (!window.__dlGrantPicked) {
+          var radios = document.querySelectorAll('input[type=radio]');
+          for (var r = 0; r < radios.length; r++) {
+            var own = ((radios[r].closest('label') || radios[r].parentElement || {}).innerText || '').replace(/[\s_-]/g, '').toLowerCase();
+            if (own.indexOf('인증코드') >= 0 || own.indexOf('authorizationcode') >= 0) {
+              if (!radios[r].checked) radios[r].click();
+              window.__dlGrantPicked = true;
+              break;
+            }
+          }
+        }
+        // 체크박스(여러 개 고를 수 있는 경우)
+        Array.prototype.forEach.call(document.querySelectorAll('input[type=checkbox]'), function(b) {
+          var t = labelText(b).replace(/[\s_-]/g, '');
+          if (/machine|머신|기기간|m2m|authorizationcode|인증코드/i.test(t) && !b.checked && !b.__dlDone) { b.click(); b.__dlDone = true; }
+        });
         // 범위
         check([['vehicledevicedata'], ['vehicleinformation'], ['차량정보'],
                ['vehiclelocation'], ['차량위치'],
