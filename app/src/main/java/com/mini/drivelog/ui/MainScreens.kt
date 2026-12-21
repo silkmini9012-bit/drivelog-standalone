@@ -580,6 +580,30 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
             modifier = Modifier.fillMaxWidth().height(64.dp)
         ) { Text("운전 기록 파일로 보내기", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
 
+        // 기존 PC 앱 기록 합치기: 받은 파일(drivelog-기존기록.json)을 고르면 이 앱 기록에 더한다
+        Spacer(Modifier.height(16.dp))
+        val importCtx = LocalContext.current
+        var importMsg by remember { mutableStateOf("") }
+        val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+            androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+        ) { uri ->
+            if (uri == null) return@rememberLauncherForActivityResult
+            importMsg = "가져오는 중…"
+            Thread {
+                val msg = runCatching {
+                    val text = importCtx.contentResolver.openInputStream(uri)!!.use { it.readBytes().toString(Charsets.UTF_8) }
+                    val (added, skipped) = com.mini.drivelog.data.DriveDb.get(importCtx).importOldTrips(org.json.JSONArray(text))
+                    "✅ 기존 기록 ${added}개를 합쳤어요" + if (skipped > 0) " (이미 있는 ${skipped}개는 건너뜀)" else ""
+                }.getOrElse { "❌ 이 파일은 읽을 수 없어요. 제가 보내드린 파일을 골라주세요." }
+                android.os.Handler(android.os.Looper.getMainLooper()).post { importMsg = msg }
+            }.start()
+        }
+        OutlinedButton(
+            onClick = { importLauncher.launch(arrayOf("application/json", "application/octet-stream", "text/plain", "*/*")) },
+            modifier = Modifier.fillMaxWidth().height(64.dp)
+        ) { Text("기존 앱 기록 가져오기", fontSize = 18.sp, fontWeight = FontWeight.Bold) }
+        if (importMsg.isNotBlank()) Text(importMsg, fontSize = 16.sp, modifier = Modifier.padding(top = 8.dp))
+
         Spacer(Modifier.height(16.dp))
         var showAdvanced by remember { mutableStateOf(false) }
         OutlinedButton(

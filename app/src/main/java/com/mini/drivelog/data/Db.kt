@@ -206,6 +206,56 @@ class DriveDb(context: Context) :
 
     // ---------------- 위치 ----------------
 
+    /**
+     * 기존 PC 앱의 주행 기록(JSON 배열: id,start,end,startLoc,endLoc,startOdoKm,endOdoKm,distanceKm,
+     * maxSpeedKmh,startBattery,endBattery,energyUsedKwh,points[[ts,lat,lng,speed]])을 합친다.
+     * 이 앱에 이미 같은 시간대 주행이 있으면 그 주행은 건너뛴다(중복 방지). 반환: (추가, 건너뜀)
+     */
+    fun importOldTrips(arr: org.json.JSONArray): Pair<Int, Int> {
+        var added = 0; var skipped = 0
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            for (i in 0 until arr.length()) {
+                val t = arr.optJSONObject(i) ?: continue
+                val start = t.optLong("start", 0L); val end = t.optLong("end", 0L)
+                if (start <= 0L || end <= start) { skipped++; continue }
+                val dup = db.rawQuery(
+                    "SELECT 1 FROM drives WHERE start_at < ? AND COALESCE(end_at, ?) > ? LIMIT 1",
+                    arrayOf(end.toString(), Long.MAX_VALUE.toString(), start.toString())
+                ).use { it.moveToFirst() }
+                if (dup) { skipped++; continue }
+                fun d(k: String): Double? = if (t.isNull(k) || !t.has(k)) null else t.optDouble(k).takeIf { !it.isNaN() }
+                val sl = t.optJSONObject("startLoc"); val el = t.optJSONObject("endLoc")
+                val v = ContentValues().apply {
+                    put("start_at", start); put("end_at", end)
+                    put("start_odometer_km", d("startOdoKm") ?: -1.0)
+                    d("endOdoKm")?.let { put("end_odometer_km", it) }
+                    d("distanceKm")?.let { put("distance_km", it) }
+                    sl?.let { put("start_lat", it.optDouble("lat")); put("start_lng", it.optDouble("lng")) }
+                    el?.let { put("end_lat", it.optDouble("lat")); put("end_lng", it.optDouble("lng")) }
+                    put("max_speed_kmh", d("maxSpeedKmh") ?: 0.0)
+                    put("start_battery", d("startBattery")?.let { Math.round(it).toInt() } ?: -1)
+                    d("endBattery")?.let { put("end_battery", Math.round(it).toInt()) }
+                    d("energyUsedKwh")?.let { put("energy_kwh_est", it) }
+                }
+                val id = db.insert("drives", null, v)
+                val pts = t.optJSONArray("points")
+                if (pts != null) for (k in 0 until pts.length()) {
+                    val p = pts.optJSONArray(k) ?: continue
+                    if (p.length() < 3) continue
+                    db.insert("positions", null, ContentValues().apply {
+                        put("drive_id", id); put("ts", p.optLong(0)); put("lat", p.optDouble(1)); put("lng", p.optDouble(2))
+                        put("speed_kmh", if (p.length() > 3) p.optDouble(3, 0.0) else 0.0)
+                    })
+                }
+                added++
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+        return added to skipped
+    }
+
     fun addPosition(driveId: Long, s: VehicleSnapshot) {
         val lat = s.latitude ?: return
         val lng = s.longitude ?: return
