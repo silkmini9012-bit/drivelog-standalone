@@ -84,7 +84,7 @@ object LocalDashboardApi {
     }
 
     private fun current(db: DriveDb): JSONObject? {
-        val d = db.listDrives(50).firstOrNull { it.endAt == null } ?: return null
+        val d = db.openDrive() ?: return null
         val pts = points(db, d.id)
         val last = if (pts.length() > 0) pts.getJSONArray(pts.length() - 1) else null
         val live = JSONObject()

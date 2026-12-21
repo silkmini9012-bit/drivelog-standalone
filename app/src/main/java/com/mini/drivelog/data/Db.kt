@@ -150,6 +150,12 @@ class DriveDb(context: Context) :
             .use { c -> return if (c.moveToFirst()) c.toDrive() else null }
     }
 
+    /** 아직 안 끝난(주행 중) 기록. 없으면 null */
+    fun openDrive(): Drive? =
+        readableDatabase.query(
+            "drives", null, "end_at IS NULL", null, null, null, "start_at DESC", "1"
+        ).use { c -> if (c.moveToNext()) c.toDrive() else null }
+
     fun listDrives(limit: Int = 500): List<Drive> {
         val result = mutableListOf<Drive>()
         readableDatabase.query(
