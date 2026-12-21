@@ -45,7 +45,7 @@ import java.util.Locale
  * - 차를 절대 깨우지 않는다(wake_up 미호출).
  * - 비용/뱀파이어 드레인을 줄이기 위해 먼저 차량 목록(가벼운 조회)으로
  *   상태만 확인한다. 자고 있으면 vehicle_data를 아예 부르지 않고 10분 쉰다.
- * - 온라인 주차 중 vehicle_data 15분, 주행/충전 중 30초 간격.
+ * - 온라인 주차 중 vehicle_data 15분, 주행 중 10초, 충전 중 1분 간격.
  *   주행/충전 중에는 목록 확인을 건너뛰고 바로 데이터를 받는다.
  * - 주행 감지: shift D/R/N 또는 속도>0이면 시작, P가 2분 이상 지속되면 종료.
  * - 충전 감지: charging_state == "Charging"이면 시작, 그 외 상태면 종료.
@@ -199,7 +199,7 @@ class PollService : Service() {
                     nextDelayMs = ERROR_INTERVAL_MS
                 }
             } finally {
-                // 주행/충전 중에는 폰이 잠들지 않게 붙잡아 30초 간격을 지킨다 (다음 확인 + 여유 30초)
+                // 주행/충전 중에는 폰이 잠들지 않게 붙잡아 10초 간격을 지킨다 (다음 확인 + 여유 30초)
                 if (wasActive || Prefs.currentDriveId >= 0) {
                     wakeLock?.acquire(nextDelayMs + 30_000L)
                 } else if (wakeLock?.isHeld == true) {
@@ -216,7 +216,7 @@ class PollService : Service() {
 
     /**
      * 서버의 출발/주차 신호 받기 (SSE). 끊기면 잠시 뒤 다시 연결.
-     * 출발 신호 → 바로 "출발" 알림 + 즉시 데이터 조회(그다음부터 30초 간격)
+     * 출발 신호 → 바로 "출발" 알림 + 즉시 데이터 조회(그다음부터 10초 간격)
      * 주차 신호 → 바로 데이터 조회해서 주행 마감
      */
     private suspend fun signalLoop() {
@@ -262,7 +262,7 @@ class PollService : Service() {
 
     /**
      * PC(테슬라 알림 프로그램)가 ntfy로 보내는 출발/주차 알림을 이 앱이 직접 받는다.
-     * → ntfy 앱 없이 이 앱 알림으로 뜨고, 출발이면 바로 기록 시작(30초 간격 조회).
+     * → ntfy 앱 없이 이 앱 알림으로 뜨고, 출발이면 바로 기록 시작(10초 간격 조회).
      */
     private suspend fun ntfyLoop() {
         var backoff = 5_000L
@@ -393,7 +393,7 @@ class PollService : Service() {
             charging -> {
                 Prefs.lastVehicleState = "charging"
                 stateLabel = "충전 중 · 배터리 ${s.batteryLevel}% · +${"%.1f".format(s.chargeEnergyAddedKwh)} kWh"
-                interval = ACTIVE_INTERVAL_MS
+                interval = CHARGING_INTERVAL_MS // 충전은 위치가 안 바뀌니 1분마다면 충분 (요금 절약)
             }
             else -> {
                 Prefs.lastVehicleState = "parked"
@@ -527,7 +527,8 @@ class PollService : Service() {
         private const val ALERT_CHANNEL_ID = "drivelog_alert"
         private const val ALERT_ID = 1002
 
-        private const val ACTIVE_INTERVAL_MS = 30_000L       // 주행/충전 중
+        private const val CHARGING_INTERVAL_MS = 60_000L
+        private const val ACTIVE_INTERVAL_MS = 10_000L      // 주행·충전 중: 10초마다 위치 (지도 선이 도로를 따라가게)
         private const val IDLE_INTERVAL_MS = 15 * 60_000L    // 온라인 주차 중
         private const val WAKING_INTERVAL_MS = 2 * 60_000L   // 깨어나는 중
         private const val ASLEEP_INTERVAL_MS = 10 * 60_000L  // 수면/오프라인 (목록 확인만)
