@@ -601,6 +601,11 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
             ) { Text("서버 연결 해제 (서버 정보 삭제)", fontSize = 17.sp) }
         }
         Spacer(Modifier.height(16.dp))
+        Text(
+            "이번 달 테슬라 사용: ${com.mini.drivelog.data.ApiBudget.used()}번 / 무료 약 5,000번" +
+                "\n(4,000번부터 아껴 쓰고, 4,700번에서 다음 달까지 멈춰요 → 요금 0원)",
+            fontSize = 14.sp
+        )
         Text("마지막으로 받은 차 정보: ${Prefs.lastDataSections.ifBlank { "아직 없음" }}", fontSize = 14.sp)
         val pmgr = context.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
         Text(

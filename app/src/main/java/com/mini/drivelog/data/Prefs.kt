@@ -187,6 +187,14 @@ object Prefs {
         get() = plain.getString("status_text", "") ?: ""
         set(v) = plain.edit().putString("status_text", v).apply()
 
+    var apiMonth: String
+        get() = plain.getString("api_month", "") ?: ""
+        set(v) = plain.edit().putString("api_month", v).apply()
+
+    var apiCount: Int
+        get() = plain.getInt("api_count", 0)
+        set(v) = plain.edit().putInt("api_count", v).apply()
+
     var lastError: String
         get() = plain.getString("last_error", "") ?: ""
         set(v) = plain.edit().putString("last_error", v).apply()

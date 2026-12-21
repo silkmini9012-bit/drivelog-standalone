@@ -114,6 +114,13 @@ class PollService : Service() {
     private suspend fun pollLoop() {
         val db = DriveDb.get(this)
         while (scope.isActive) {
+            // 이번 달 무료 한도 가까이 쓰면 테슬라 조회를 멈춘다 (다음 달 1일에 저절로 다시) → 요금 0원
+            if (com.mini.drivelog.data.ApiBudget.stopped()) {
+                updateStatus("이번 달 테슬라 무료 사용량을 거의 다 써서 쉬는 중 (다음 달 1일에 다시)")
+                PollAlarmReceiver.schedule(this@PollService, 60 * 60_000L)
+                withTimeoutOrNull(60 * 60_000L) { wakeups.receive() }
+                continue
+            }
             var nextDelayMs = IDLE_INTERVAL_MS
             try {
                 val vin = Prefs.vin
@@ -388,7 +395,7 @@ class PollService : Service() {
             driving -> {
                 Prefs.lastVehicleState = "driving"
                 stateLabel = "주행 중 · ${s.speedKmh.toInt()} km/h · 배터리 ${s.batteryLevel}%"
-                interval = ACTIVE_INTERVAL_MS
+                interval = if (com.mini.drivelog.data.ApiBudget.saving()) 30_000L else ACTIVE_INTERVAL_MS
             }
             charging -> {
                 Prefs.lastVehicleState = "charging"
@@ -441,8 +448,10 @@ class PollService : Service() {
     }
 
     private fun signalOn(): Boolean = SignalServer.isRegistered() && Prefs.telemetryExp > 0L
-    private fun idleInterval(): Long = if (signalOn()) SIGNAL_IDLE_INTERVAL_MS else IDLE_INTERVAL_MS
-    private fun asleepInterval(): Long = if (signalOn()) SIGNAL_IDLE_INTERVAL_MS else ASLEEP_INTERVAL_MS
+    private fun idleInterval(): Long =
+        if (signalOn() || com.mini.drivelog.data.ApiBudget.saving()) SIGNAL_IDLE_INTERVAL_MS else IDLE_INTERVAL_MS
+    private fun asleepInterval(): Long =
+        if (signalOn() || com.mini.drivelog.data.ApiBudget.saving()) SIGNAL_IDLE_INTERVAL_MS else ASLEEP_INTERVAL_MS
 
     /** 방금(10분 안) PC·서버에서 같은 알림이 왔으면 또 띄우지 않는다 */
     private fun alertOnce(title: String, text: String) {

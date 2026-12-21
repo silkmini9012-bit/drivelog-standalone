@@ -247,6 +247,8 @@ object TeslaApi {
         try {
             client.newCall(request).execute().use { resp ->
                 val text = resp.body?.string() ?: ""
+                // 테슬라는 500 미만 응답을 모두 요금으로 센다 → 이번 달 몇 번 썼는지 기록
+                if (request.url.toString().startsWith(fleetBase) && resp.code < 500) ApiBudget.count()
                 if (!resp.isSuccessful) {
                     throw TeslaApiException(resp.code, friendlyError(resp.code, text))
                 }
