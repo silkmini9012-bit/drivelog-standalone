@@ -459,7 +459,10 @@ fun WizardScreen(onDone: () -> Unit) {
         // (이전에 DONE으로 확인된 단계는 3회), 제한/일시 오류로는 회귀하지
         // 않는다. 회귀한 단계에서는 완료 검증(DONE 2회)을 통과해야만
         // 다음으로 가므로 진동하지 않는다.
-        if (screen in 4..8 && username.value.isNotBlank()) {
+        // 서버 방식이면 GitHub 단계 검사를 하지 않는다.
+        // (검사하면 GitHub 파일이 '없음'으로 나와 2~7단계로 되돌리고, 그게 다시 서버 단계 → 테슬라 단계로 와서
+        //  테슬라 화면이 열렸다 닫혔다 무한 반복됐다: 12/21 사용자 영상)
+        if (!SignalServer.ready && screen in 4..8 && username.value.isNotBlank()) {
             val enteredScreen = screen
             for (step in 3 until enteredScreen.coerceAtMost(7)) {
                 val check = stepCheck(step) ?: continue
