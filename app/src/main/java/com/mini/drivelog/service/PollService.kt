@@ -61,6 +61,9 @@ class PollService : Service() {
     private var lastSnapshot: VehicleSnapshot? = null
     // 마지막으로 본 상태가 주행/충전이면 목록 확인 없이 바로 데이터를 받는다
     @Volatile private var wasActive: Boolean = false
+    /** 출발 신호를 받은 뒤 이 시각까지는 차가 '주차/응답 없음'이라고 해도 10초마다 계속 확인한다 */
+    @Volatile private var signalDriveUntil: Long = 0L
+    private fun signalSaysDriving(): Boolean = System.currentTimeMillis() < signalDriveUntil
     // 서버 신호가 오면 기다리던 폴링을 바로 깨운다
     private val wakeups = Channel<Unit>(Channel.CONFLATED)
     private var signalJob: Job? = null
@@ -191,7 +194,7 @@ class PollService : Service() {
                 } else {
                     Prefs.lastError = "연결이 잠깐 안 됐어요. 저절로 다시 해요."
                     updateStatus("연결이 잠깐 안 됐어요 · 저절로 다시 해요")
-                    nextDelayMs = ERROR_INTERVAL_MS
+                    nextDelayMs = if (signalSaysDriving()) ACTIVE_INTERVAL_MS else ERROR_INTERVAL_MS
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -203,7 +206,7 @@ class PollService : Service() {
                 } else {
                     Prefs.lastError = "연결이 잠깐 안 됐어요. 저절로 다시 해요."
                     updateStatus("연결이 잠깐 안 됐어요 · 저절로 다시 해요")
-                    nextDelayMs = ERROR_INTERVAL_MS
+                    nextDelayMs = if (signalSaysDriving()) ACTIVE_INTERVAL_MS else ERROR_INTERVAL_MS
                 }
             } finally {
                 // 주행/충전 중에는 폰이 잠들지 않게 붙잡아 10초 간격을 지킨다 (다음 확인 + 여유 30초)
@@ -243,11 +246,13 @@ class PollService : Service() {
                         "drive" -> {
                             Prefs.lastSignalAt = System.currentTimeMillis()
                             wasActive = true
+                            signalDriveUntil = System.currentTimeMillis() + 10 * 60_000L
                             alert("🚗 출발했어요", "${Prefs.vehicleName.ifBlank { "내 테슬라" }} 주행을 기록하고 있어요")
                             wakeups.trySend(Unit)
                         }
                         "park" -> {
                             Prefs.lastSignalAt = System.currentTimeMillis()
+                            signalDriveUntil = 0L
                             alert("🅿️ 주차했어요", "${Prefs.vehicleName.ifBlank { "내 테슬라" }} 주행 기록을 마무리해요")
                             wakeups.trySend(Unit)
                         }
@@ -310,8 +315,10 @@ class PollService : Service() {
         if (title.contains("출발")) {
             Prefs.lastSignalAt = System.currentTimeMillis()
             wasActive = true
+            signalDriveUntil = System.currentTimeMillis() + 10 * 60_000L
             wakeups.trySend(Unit)
         } else if (title.contains("주차")) {
+            signalDriveUntil = 0L
             Prefs.lastSignalAt = System.currentTimeMillis()
             wakeups.trySend(Unit)
         }
@@ -360,6 +367,7 @@ class PollService : Service() {
         // ---- 주행 상태 머신 ----
         if (driving) {
             parkedSinceMs = 0L
+            signalDriveUntil = 0L // 실제 주행 확인됨 → 이후는 평소 규칙(주행 중 10초)
             if (Prefs.currentDriveId < 0) {
                 Prefs.currentDriveId = db.startDrive(s)
                 alertOnce("🚗 ${Prefs.vehicleName.ifBlank { "내 테슬라" }} 출발", "주행을 기록하고 있어요")
@@ -406,7 +414,7 @@ class PollService : Service() {
                 Prefs.lastVehicleState = "parked"
                 stateLabel = "주차 중 · 배터리 ${s.batteryLevel}% · ${timeNow()} 동기화"
                 // 주행이 아직 안 끝났으면(주차 확정 대기) 30초 뒤 다시 확인해서 바로 마감
-                interval = if (Prefs.currentDriveId >= 0) ACTIVE_INTERVAL_MS else idleInterval()
+                interval = if (Prefs.currentDriveId >= 0 || signalSaysDriving()) ACTIVE_INTERVAL_MS else idleInterval()
             }
         }
         updateStatus(stateLabel)
@@ -449,9 +457,9 @@ class PollService : Service() {
 
     private fun signalOn(): Boolean = SignalServer.isRegistered() && Prefs.telemetryExp > 0L
     private fun idleInterval(): Long =
-        if (signalOn() || com.mini.drivelog.data.ApiBudget.saving()) SIGNAL_IDLE_INTERVAL_MS else IDLE_INTERVAL_MS
+        if (signalSaysDriving()) ACTIVE_INTERVAL_MS else if (signalOn() || com.mini.drivelog.data.ApiBudget.saving()) SIGNAL_IDLE_INTERVAL_MS else IDLE_INTERVAL_MS
     private fun asleepInterval(): Long =
-        if (signalOn() || com.mini.drivelog.data.ApiBudget.saving()) SIGNAL_IDLE_INTERVAL_MS else ASLEEP_INTERVAL_MS
+        if (signalSaysDriving()) ACTIVE_INTERVAL_MS else if (signalOn() || com.mini.drivelog.data.ApiBudget.saving()) SIGNAL_IDLE_INTERVAL_MS else ASLEEP_INTERVAL_MS
 
     /** 방금(10분 안) PC·서버에서 같은 알림이 왔으면 또 띄우지 않는다 */
     private fun alertOnce(title: String, text: String) {
