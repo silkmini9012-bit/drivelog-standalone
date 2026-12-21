@@ -72,7 +72,7 @@ fun DashboardScreen(onOpenSettings: () -> Unit) {
                     val u = request.url
                     if (u.host == "appassets.androidplatform.net") return false
                     // 카카오맵 링크는 크롬 대신 카카오맵 앱으로 바로 연다 (앱이 없으면 웹으로)
-                    val app = kakaoMapAppUri(u)
+                    val app = kakaoMapAppUri(u) ?: naverMapAppUri(u)
                     if (app != null) {
                         val opened = runCatching {
                             context.startActivity(Intent(Intent.ACTION_VIEW, app).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -126,6 +126,22 @@ fun DashboardScreen(onOpenSettings: () -> Unit) {
  *  /link/to/이름,위도,경도             → kakaomap://route?ep=위도,경도&by=CAR
  *  /link/from/이름,위,경/to/이름,위,경 → kakaomap://route?sp=위,경&ep=위,경&by=CAR
  */
+/** 네이버지도 웹 길찾기 링크 → 네이버지도 앱(nmap://) 길찾기 */
+internal fun naverMapAppUri(u: android.net.Uri): android.net.Uri? {
+    if (u.host?.endsWith("map.naver.com") != true) return null
+    val slat = u.getQueryParameter("slat"); val slng = u.getQueryParameter("slng")
+    val elat = u.getQueryParameter("elat") ?: return null; val elng = u.getQueryParameter("elng") ?: return null
+    val b = android.net.Uri.Builder().scheme("nmap").authority("route").appendPath("car")
+    if (slat != null && slng != null) {
+        b.appendQueryParameter("slat", slat).appendQueryParameter("slng", slng)
+            .appendQueryParameter("sname", u.getQueryParameter("stext") ?: "출발")
+    }
+    b.appendQueryParameter("dlat", elat).appendQueryParameter("dlng", elng)
+        .appendQueryParameter("dname", u.getQueryParameter("etext") ?: "도착")
+        .appendQueryParameter("appname", "com.mini.drivelog")
+    return b.build()
+}
+
 internal fun kakaoMapAppUri(u: android.net.Uri): android.net.Uri? {
     if (u.host?.endsWith("map.kakao.com") != true) return null
     val path = android.net.Uri.decode(u.encodedPath ?: return null)

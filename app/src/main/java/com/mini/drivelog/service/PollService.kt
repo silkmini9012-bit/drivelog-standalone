@@ -63,6 +63,8 @@ class PollService : Service() {
     @Volatile private var wasActive: Boolean = false
     /** 출발 신호를 받은 뒤 이 시각까지는 차가 '주차/응답 없음'이라고 해도 10초마다 계속 확인한다 */
     @Volatile private var signalDriveUntil: Long = 0L
+    /** 서버가 '주차'(1분 넘게 P)라고 알려준 시각 → 2분 더 기다리지 않고 바로 주행 마감 */
+    @Volatile private var parkSignalAt: Long = 0L
     private fun signalSaysDriving(): Boolean = System.currentTimeMillis() < signalDriveUntil
     // 서버 신호가 오면 기다리던 폴링을 바로 깨운다
     private val wakeups = Channel<Unit>(Channel.CONFLATED)
@@ -253,7 +255,11 @@ class PollService : Service() {
                         "park" -> {
                             Prefs.lastSignalAt = System.currentTimeMillis()
                             signalDriveUntil = 0L
-                            alert("🅿️ 주차했어요", "${Prefs.vehicleName.ifBlank { "내 테슬라" }} 주행 기록을 마무리해요")
+                            parkSignalAt = System.currentTimeMillis()
+                            // 기록 중인 주행이 있으면 곧 위치·거리까지 담은 주차 알림이 따로 뜬다
+                            if (Prefs.currentDriveId < 0) {
+                                alert("🅿️ ${Prefs.vehicleName.ifBlank { "내 테슬라" }} 주차", "${timeNow()} 주차했어요")
+                            }
                             wakeups.trySend(Unit)
                         }
                     }
@@ -377,10 +383,13 @@ class PollService : Service() {
         } else if (Prefs.currentDriveId >= 0) {
             // 주차 상태: 2분 이상 지속되면 주행 종료 (신호 대기/짧은 정차와 구분)
             if (parkedSinceMs == 0L) parkedSinceMs = System.currentTimeMillis()
-            if (System.currentTimeMillis() - parkedSinceMs >= PARK_CONFIRM_MS) {
-                db.finishDrive(Prefs.currentDriveId, s, Prefs.batteryCapacityKwh)
+            val parkSignaled = System.currentTimeMillis() - parkSignalAt < 10 * 60_000L
+            if (parkSignaled || System.currentTimeMillis() - parkedSinceMs >= PARK_CONFIRM_MS) {
+                val id = Prefs.currentDriveId
+                db.finishDrive(id, s, Prefs.batteryCapacityKwh)
                 Prefs.currentDriveId = -1L
-                alertOnce("🅿️ ${Prefs.vehicleName.ifBlank { "내 테슬라" }} 주차", "주행 기록을 저장했어요")
+                parkSignalAt = 0L
+                parkAlert(db, id, s)
                 parkedSinceMs = 0L
             }
         }
@@ -460,6 +469,36 @@ class PollService : Service() {
         if (signalSaysDriving()) ACTIVE_INTERVAL_MS else if (signalOn() || com.mini.drivelog.data.ApiBudget.saving()) SIGNAL_IDLE_INTERVAL_MS else IDLE_INTERVAL_MS
     private fun asleepInterval(): Long =
         if (signalSaysDriving()) ACTIVE_INTERVAL_MS else if (signalOn() || com.mini.drivelog.data.ApiBudget.saving()) SIGNAL_IDLE_INTERVAL_MS else ASLEEP_INTERVAL_MS
+
+    /**
+     * 기존 PC 앱과 같은 주차 알림: 시각 · 위치(주소) · 이번 주행 거리/시간/배터리 · 전비.
+     * 누르면 카카오맵 앱에서 주차 위치를 연다.
+     */
+    private fun parkAlert(db: DriveDb, driveId: Long, s: VehicleSnapshot) {
+        val name = Prefs.vehicleName.ifBlank { "내 테슬라" }
+        val lines = mutableListOf("${timeNow()} 주차했어요")
+        val lat = s.latitude; val lng = s.longitude
+        if (lat != null && lng != null) {
+            val where = runCatching {
+                @Suppress("DEPRECATION")
+                android.location.Geocoder(this, java.util.Locale.KOREA).getFromLocation(lat, lng, 1)
+                    ?.firstOrNull()?.getAddressLine(0)?.removePrefix("대한민국 ")
+            }.getOrNull()
+            if (!where.isNullOrBlank()) lines += "위치: $where"
+        } else lines += "(위치 정보를 아직 못 받았어요)"
+        db.getDrive(driveId)?.let { d ->
+            val min = (((d.endAt ?: System.currentTimeMillis()) - d.startAt) / 60_000L).toInt()
+            val dur = if (min >= 60) "${min / 60}시간 ${min % 60}분" else "${min}분"
+            val used = d.endBattery?.let { e -> (d.startBattery - e).takeIf { d.startBattery >= 0 && it >= 0 } }
+            val km = d.distanceKm
+            lines += "이번 주행: ${km?.let { "%.1fkm · ".format(it) } ?: ""}$dur${used?.let { " · 배터리 $it%" } ?: ""}"
+            val e = d.energyKwhEst
+            if (e != null && km != null && km >= 0.5) lines += "전비: ${(e * 1000 / km).toInt()}Wh/km (${"%.1f".format(e)}kWh 사용)"
+        }
+        Prefs.lastSignalAt = System.currentTimeMillis()
+        val click = if (lat != null && lng != null) "https://map.kakao.com/link/map/${android.net.Uri.encode("주차 위치")},$lat,$lng" else null
+        alert("🅿️ $name 주차", lines.joinToString("\n"), click)
+    }
 
     /** 방금(10분 안) PC·서버에서 같은 알림이 왔으면 또 띄우지 않는다 */
     private fun alertOnce(title: String, text: String) {
