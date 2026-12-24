@@ -80,6 +80,9 @@ fun DashboardScreen(onOpenSettings: () -> Unit) {
             .addPathHandler("/assets/", WebViewAssetLoader.AssetsPathHandler(context))
             .build()
         WebView(context).apply {
+            // 크기를 안 정하면 웹 화면의 높이 단위(vh)가 0으로 계산돼 지도가 커지지 않는다
+            layoutParams = android.view.ViewGroup.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT)
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true // 층 기록·재생 설정 저장 (localStorage)
             settings.setGeolocationEnabled(true)
