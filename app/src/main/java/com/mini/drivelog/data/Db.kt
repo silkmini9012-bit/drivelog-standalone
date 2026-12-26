@@ -150,6 +150,56 @@ class DriveDb(context: Context) :
             .use { c -> return if (c.moveToFirst()) c.toDrive() else null }
     }
 
+    /**
+     * 갱신이 끊긴 주행을 '마지막으로 받은 위치'의 시각·장소로 마감한다.
+     * (앱이 껐다 켜져 최근 차 정보가 메모리에 없어도 마감할 수 있게)
+     */
+    fun closeFromLastPosition(driveId: Long, odometerKm: Double, battery: Int, batteryCapacityKwh: Double) {
+        val d = getDrive(driveId) ?: return
+        if (d.endAt != null) return
+        val pts = positionsForDrive(driveId)
+        val last = pts.lastOrNull()
+        val distance = if (odometerKm >= 0 && d.startOdometerKm >= 0 && odometerKm >= d.startOdometerKm) {
+            odometerKm - d.startOdometerKm
+        } else {
+            val r = FloatArray(1)
+            pts.zipWithNext().sumOf { (a, b) ->
+                android.location.Location.distanceBetween(a.lat, a.lng, b.lat, b.lng, r); r[0].toDouble()
+            } / 1000.0
+        }
+        val values = ContentValues().apply {
+            put("end_at", maxOf(last?.timestampMs ?: d.startAt, d.startAt + 1000L))
+            put("distance_km", distance)
+            if (odometerKm >= 0) put("end_odometer_km", odometerKm)
+            (last?.lat ?: d.startLat)?.let { put("end_lat", it) }
+            (last?.lng ?: d.startLng)?.let { put("end_lng", it) }
+            if (battery >= 0) {
+                put("end_battery", battery)
+                if (d.startBattery >= 0) put("energy_kwh_est", (d.startBattery - battery).coerceAtLeast(0) / 100.0 * batteryCapacityKwh)
+            }
+        }
+        writableDatabase.update("drives", values, "id = ? AND end_at IS NULL", arrayOf(driveId.toString()))
+    }
+
+    /** 15분 넘게 위치가 안 들어온 '주행 중' 기록을 모두 마감한다. 반환: 마감한 주행 id들 */
+    fun closeStaleDrives(now: Long = System.currentTimeMillis()): List<Long> {
+        val open = mutableListOf<Drive>()
+        readableDatabase.query("drives", null, "end_at IS NULL", null, null, null, "start_at DESC")
+            .use { c -> while (c.moveToNext()) open += c.toDrive() }
+        val closed = mutableListOf<Long>()
+        open.forEachIndexed { i, d ->
+            val lastAt = positionsForDrive(d.id).lastOrNull()?.timestampMs ?: d.startAt
+            // 더 새 주행이 이미 있으면 이 기록은 버려진 것 → 바로 마감
+            if (i == 0 && now - lastAt < STALE_DRIVE_MS) return@forEachIndexed
+            val mine = d.id == Prefs.currentDriveId
+            // 저장된 주행거리·배터리는 '가장 최근 주행'의 값일 때만 믿을 수 있다
+            closeFromLastPosition(d.id, if (mine) Prefs.lastOdometerKm else -1.0, if (mine) Prefs.lastBatteryLevel else -1, Prefs.batteryCapacityKwh)
+            if (mine) Prefs.currentDriveId = -1L
+            closed += d.id
+        }
+        return closed
+    }
+
     /** 아직 안 끝난(주행 중) 기록. 없으면 null */
     fun openDrive(): Drive? =
         readableDatabase.query(
@@ -346,6 +396,7 @@ class DriveDb(context: Context) :
     }
 
     companion object {
+        private const val STALE_DRIVE_MS = 15 * 60_000L // 연결 끊김을 기다리는 10분보다 길게
         @Volatile
         private var instance: DriveDb? = null
 

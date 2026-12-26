@@ -24,6 +24,7 @@ object LocalDashboardApi {
     /** path는 "trips", "trips/20261216-102328", "current", "settings" */
     fun handle(context: Context, path: String): String? {
         val db = DriveDb.get(context)
+        runCatching { db.closeStaleDrives() } // 갱신이 끊긴 주행이 "주행 중"으로 남지 않게
         return when {
             path == "trips" -> trips(db).toString()
             path == "current" -> current(db)?.toString() ?: "null"

@@ -120,7 +120,12 @@ class PollService : Service() {
         val db = DriveDb.get(this)
         while (scope.isActive) {
             // 이번 달 무료 한도 가까이 쓰면 테슬라 조회를 멈춘다 (다음 달 1일에 저절로 다시) → 요금 0원
+            runCatching { db.closeStaleDrives() }
             if (com.mini.drivelog.data.ApiBudget.stopped()) {
+                wasActive = false
+                finishOpenDriveIfAny(db)
+                noticeOnce("budget-" + Prefs.apiMonth, "⏸ 이번 달 자동 기록을 쉬어요",
+                    "테슬라 무료 사용량을 거의 다 써서 요금이 안 나오게 멈췄어요. 다음 달 1일에 저절로 다시 시작해요.")
                 updateStatus("이번 달 테슬라 무료 사용량을 거의 다 써서 쉬는 중 (다음 달 1일에 다시)")
                 PollAlarmReceiver.schedule(this@PollService, 60 * 60_000L)
                 withTimeoutOrNull(60 * 60_000L) { wakeups.receive() }
@@ -191,6 +196,8 @@ class PollService : Service() {
                     nextDelayMs = asleepInterval()
                 } else if (e.isUnauthorized) {
                     Prefs.lastError = "로그인이 풀렸어요 😢\n설정에서 처음 설정을 다시 해주세요."
+                    noticeOnce("login-" + java.text.SimpleDateFormat("yyyyMMdd", java.util.Locale.KOREA).format(java.util.Date()),
+                        "⚠️ 테슬라 로그인이 풀렸어요", "지금은 주행이 기록되지 않아요. 눌러서 앱을 열고 다시 로그인해 주세요.")
                     updateStatus("로그인이 풀렸어요 · 앱을 열어주세요")
                     nextDelayMs = ASLEEP_INTERVAL_MS
                 } else {
@@ -249,7 +256,8 @@ class PollService : Service() {
                             Prefs.lastSignalAt = System.currentTimeMillis()
                             wasActive = true
                             signalDriveUntil = System.currentTimeMillis() + 10 * 60_000L
-                            alert("🚗 출발했어요", "${Prefs.vehicleName.ifBlank { "내 테슬라" }} 주행을 기록하고 있어요")
+                            alert("🚗 출발했어요", "${Prefs.vehicleName.ifBlank { "내 테슬라" }} " +
+                                if (com.mini.drivelog.data.ApiBudget.stopped()) "출발 (이번 달 기록은 쉬는 중)" else "주행을 기록하고 있어요")
                             wakeups.trySend(Unit)
                         }
                         "park" -> {
@@ -500,6 +508,13 @@ class PollService : Service() {
         alert("🅿️ $name 주차", lines.joinToString("\n"), click)
     }
 
+    /** 기록이 멈춘 이유는 조용한 상태 표시가 아니라 진짜 알림으로, 같은 이유는 한 번만 */
+    private fun noticeOnce(key: String, title: String, text: String) {
+        if (Prefs.stoppedNotice == key) return
+        Prefs.stoppedNotice = key
+        alert(title, text)
+    }
+
     /** 방금(10분 안) PC·서버에서 같은 알림이 왔으면 또 띄우지 않는다 */
     private fun alertOnce(title: String, text: String) {
         if (System.currentTimeMillis() - Prefs.lastSignalAt < 10 * 60_000L) return
@@ -509,9 +524,8 @@ class PollService : Service() {
 
     private fun finishOpenDriveIfAny(db: DriveDb) {
         val driveId = Prefs.currentDriveId
-        val s = lastSnapshot
-        if (driveId >= 0 && s != null) {
-            db.finishDrive(driveId, s, Prefs.batteryCapacityKwh)
+        if (driveId >= 0) {
+            db.closeFromLastPosition(driveId, Prefs.lastOdometerKm, Prefs.lastBatteryLevel, Prefs.batteryCapacityKwh)
             alertOnce("🅿️ ${Prefs.vehicleName.ifBlank { "내 테슬라" }} 주차", "주행 기록을 저장했어요")
         }
         if (driveId >= 0) Prefs.currentDriveId = -1L

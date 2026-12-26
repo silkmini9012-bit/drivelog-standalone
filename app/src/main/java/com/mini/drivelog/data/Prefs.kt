@@ -187,6 +187,11 @@ object Prefs {
         get() = plain.getString("status_text", "") ?: ""
         set(v) = plain.edit().putString("status_text", v).apply()
 
+    /** 자동 기록이 멈춘 이유를 마지막으로 알린 때 (같은 알림 반복 방지). 예: budget-202612 */
+    var stoppedNotice: String
+        get() = plain.getString("stopped_notice", "") ?: ""
+        set(v) = plain.edit().putString("stopped_notice", v).apply()
+
     var apiMonth: String
         get() = plain.getString("api_month", "") ?: ""
         set(v) = plain.edit().putString("api_month", v).apply()
