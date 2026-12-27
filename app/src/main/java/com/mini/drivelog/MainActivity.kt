@@ -54,6 +54,11 @@ class MainActivity : ComponentActivity() {
             val state = data.getQueryParameter("state")
             val error = data.getQueryParameter("error")
             AuthCallbackBus.deliver(code = code, state = state, error = error)
+        } else if (data.scheme == "drivelog" && data.host == "server") {
+            // 내 서버의 '앱에 연결' 버튼. 주소만 채워 두고, 연결은 사용자가 화면에서 직접 누른다
+            com.mini.drivelog.data.SignalServer.parseBase(data.getQueryParameter("base").orEmpty())?.let {
+                com.mini.drivelog.ui.ServerLinkBus.base.value = it
+            }
         } else if (data.scheme == "drivelog" && data.host == "ntfy") {
             data.getQueryParameter("topic")?.let { com.mini.drivelog.data.Prefs.ntfyTopic = it }
             data.getQueryParameter("server")?.let { com.mini.drivelog.data.Prefs.ntfyServer = it }

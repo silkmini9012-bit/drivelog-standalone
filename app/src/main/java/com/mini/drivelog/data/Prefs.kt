@@ -104,6 +104,24 @@ object Prefs {
         set(v) = plain.edit().putString("github_username", v.trim().lowercase()).apply()
 
     /** 신호 서버 기기 토큰 (u-xxxxxxxx.비밀값) */
+    /** 내 구글 계정에 만든 내 서버 주소 (https://1-2-3-4.sslip.io) */
+    var serverBase: String
+        get() = plain.getString("server_base", "") ?: ""
+        set(v) = plain.edit().putString("server_base", v.trim().trimEnd('/')).apply()
+
+    /** 내 서버에 이 폰만 연결되게 하는 코드. 처음 볼 때 만들어 둔다 */
+    val setupCode: String
+        get() = (secure.getString("setup_code", "") ?: "").ifBlank {
+            val r = java.security.SecureRandom()
+            (1..20).map { "abcdefghijkmnpqrstuvwxyz23456789"[r.nextInt(32)] }.joinToString("")
+                .also { secure.edit().putString("setup_code", it).apply() }
+        }
+
+    /** 내 서버를 연결한 때 (구글 무료 체험 90일이 끝나기 전에 알려주려고) */
+    var serverSince: Long
+        get() = plain.getLong("server_since", 0L)
+        set(v) = plain.edit().putLong("server_since", v).apply()
+
     var serverToken: String
         get() = secure.getString("server_token", "") ?: ""
         set(v) = secure.edit().putString("server_token", v).apply()
@@ -186,6 +204,10 @@ object Prefs {
     var statusText: String
         get() = plain.getString("status_text", "") ?: ""
         set(v) = plain.edit().putString("status_text", v).apply()
+
+    var trialNoticed: Boolean
+        get() = plain.getBoolean("trial_noticed", false)
+        set(v) = plain.edit().putBoolean("trial_noticed", v).apply()
 
     /** 자동 기록이 멈춘 이유를 마지막으로 알린 때 (같은 알림 반복 방지). 예: budget-202612 */
     var stoppedNotice: String

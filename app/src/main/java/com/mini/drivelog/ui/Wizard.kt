@@ -62,7 +62,7 @@ import kotlinx.coroutines.launch
 import java.security.SecureRandom
 
 // 화면 순서 (화면 하나에 큰 버튼 하나)
-// 0 시작 → 1 서버에서 전용 주소 받기(자동) → 8 테슬라 등록 →
+// 0 시작 → 1 내 구글 계정에 내 서버 만들고 연결 → 8 테슬라 등록 →
 // (2~7 GitHub 단계는 더 이상 쓰지 않음: 공개키·콜백은 서버가 제공) →
 // 9 코드 붙여넣고 연결 → 10 테슬라 로그인 → 11 차 고르기 → 12 끝
 private const val TOTAL_SCREENS = 13
@@ -283,6 +283,8 @@ fun WizardScreen(onDone: () -> Unit) {
     val scope = rememberCoroutineScope()
     var screen by remember { mutableIntStateOf(Prefs.wizardStep.coerceIn(0, TOTAL_SCREENS - 1)) }
     var webTask by remember { mutableStateOf<WebTask?>(null) }
+    // 내 서버에 연결됐는지 (아니면 2번째 화면에서 서버부터 만든다)
+    var connected by remember { mutableStateOf(SignalServer.isRegistered()) }
     // 웹 화면을 다녀온 화면 번호. 돌아오면 "다 했어요" 버튼으로 바뀐다.
     var returnedFrom by remember { mutableIntStateOf(-1) }
     var busy by remember { mutableStateOf(false) }
@@ -989,7 +991,7 @@ fun WizardScreen(onDone: () -> Unit) {
             // ------------------------------------------------ 0. 시작
             0 -> {
                 StepHeader(1, TOTAL_SCREENS, "안녕하세요 👋", "")
-                Explain("테슬라 운전 기록을\n폰만으로 기록해요.\n처음 한 번만 15분쯤 걸려요.")
+                Explain("내 테슬라 운전을\n저절로 기록해요.\n처음 한 번만 30분쯤 걸려요.")
                 Text(
                     "시작 전에 이것만 준비해 주세요",
                     fontSize = 21.sp,
@@ -999,16 +1001,17 @@ fun WizardScreen(onDone: () -> Unit) {
                 )
                 PrepRow("🚗", "테슬라 계정 이메일·비밀번호", "차가 등록된 계정이에요 (테슬라 앱에 로그인하는 그 계정)")
                 PrepRow("🔐", "테슬라 2단계 인증 켜기", "테슬라 앱 → 계정 설정 → 보안 → '다단계 인증'을 켜두세요. 로그인할 때 6자리 숫자를 물어봐요")
-                PrepRow("💳", "해외 결제되는 카드", "테슬라가 카드 등록을 요구해요. 매달 10달러까지는 무료라 보통 돈이 안 나가요")
+                PrepRow("💳", "해외 결제되는 카드", "테슬라와 구글이 카드 등록을 요구해요. 테슬라는 매달 10달러까지 무료라 보통 돈이 안 나가요")
+                PrepRow("☁️", "내 구글 계정", "내 기록이 지나갈 내 서버를 여기에 만들어요. 90일 무료예요")
                 Spacer(Modifier.height(16.dp))
                 if (SignalServer.ready) Text(
-                    "출발·주차 알림을 위해 앱이 DriveLog 서버(구글 클라우드, 미국)를 써요.\n차의 기어·위치·속도·배터리가 서버를 거쳐 이 폰으로 와요.\n위치는 서버에 저장하지 않아요.",
+                    "모두 내 것만 써요: 내 테슬라 계정, 내 구글 서버, 내 폰.\n차 위치는 내 서버를 지나 이 폰에만 저장돼요.\n앱을 만든 사람도 볼 수 없어요.",
                     fontSize = 16.sp,
                     lineHeight = 23.sp,
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp)
                 )
-                if (SignalServer.ready) SecondaryButton("개인정보 처리방침 보기") {
+                if (SignalServer.baseUrl.isNotBlank()) SecondaryButton("내 서버 안내 보기") {
                     runCatching {
                         context.startActivity(
                             android.content.Intent(android.content.Intent.ACTION_VIEW, Uri.parse("${SignalServer.baseUrl}/privacy"))
@@ -1031,7 +1034,7 @@ fun WizardScreen(onDone: () -> Unit) {
                     PrimaryButton("👉 테슬라 로그인만 다시 하기") { go(10) }
                     SecondaryButton("처음부터 다시 설정하기") { go(1) }
                 } else {
-                    PrimaryButton(if (SignalServer.ready) "👉 동의하고 시작하기" else "👉 준비됐어요, 시작하기") { go(1) }
+                    PrimaryButton(if (SignalServer.ready) "👉 시작하기" else "👉 준비됐어요, 시작하기") { go(1) }
                 }
                 Text(
                     "중간에 앱을 꺼도 다음에 그 자리부터 이어서 해요.",
@@ -1070,6 +1073,9 @@ fun WizardScreen(onDone: () -> Unit) {
                     CircularProgressIndicator(modifier = Modifier.size(56.dp))
                     Explain("잠시만 기다려 주세요…")
                 }
+            } else if (!connected) {
+                StepHeader(2, TOTAL_SCREENS, "내 서버 만들기", "")
+                MyServerSetup(onConnected = { connected = true })
             } else {
                 StepHeader(2, TOTAL_SCREENS, "준비하고 있어요", "")
                 // 0: 진행 중, 1: 끝, -1: 실패

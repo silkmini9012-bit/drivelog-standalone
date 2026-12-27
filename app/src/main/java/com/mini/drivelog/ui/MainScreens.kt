@@ -514,7 +514,7 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
         }
 
         Spacer(Modifier.height(8.dp))
-        InfoCard {
+        if (Prefs.ntfyTopic.isNotBlank()) InfoCard {
             var topic by remember { mutableStateOf(Prefs.ntfyTopic) }
             var saved by remember { mutableStateOf(Prefs.ntfyTopic.isNotBlank()) }
             Text(
@@ -543,11 +543,9 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
         InfoCard {
             if (Prefs.serverHost.isNotBlank()) {
                 RealtimeSignalCard(autoTry = false)
-            } else if (com.mini.drivelog.data.SignalServer.DEFAULT_BASE.contains("PLACEHOLDER")) {
-                Text("🚗 출발 즉시 알림은 서버 준비 중이에요.", fontSize = 17.sp)
             } else {
                 Text(
-                    "🚗 출발하자마자 알림을 받으려면\n'처음 설정 다시 하기'를 눌러주세요.\n(새 방식은 GitHub가 필요 없어요)",
+                    "🚗 출발하자마자 알림을 받으려면\n'처음 설정 다시 하기'를 눌러주세요.\n(내 구글 계정에 내 서버를 만들어요)",
                     fontSize = 17.sp,
                     lineHeight = 25.sp
                 )
@@ -618,7 +616,7 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
                 onClick = {
                     scope.launch {
                         com.mini.drivelog.data.SignalServer.unregister()
-                        message = "서버 연결을 해제했어요. 서버에 있던 정보는 모두 지워졌어요."
+                        message = "서버 연결을 해제했어요. 서버에 있던 정보는 모두 지워졌어요.\n서버 자체를 없애려면 구글 클라우드에서 drivelog 프로젝트를 지우세요."
                     }
                 },
                 modifier = Modifier.fillMaxWidth().height(64.dp)

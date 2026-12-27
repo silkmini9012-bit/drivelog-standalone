@@ -20,7 +20,7 @@ const fake = http.createServer((req, res) => {
   });
 });
 
-Object.assign(process.env, { DATA_DIR: tmp, BASE_DOMAIN: '1-2-3-4.sslip.io', MQTT_URL: 'none', TESLA_JWS: jws, PARK_CONFIRM_SECONDS: '0.3', WARM_CERT: '0', LIVE_SETTLE_MS: '20', PORT: '0' });
+Object.assign(process.env, { DATA_DIR: tmp, BASE_DOMAIN: '1-2-3-4.sslip.io', MQTT_URL: 'none', TESLA_JWS: jws, PARK_CONFIRM_SECONDS: '0.3', WARM_CERT: '0', SETUP_CODE: 'code1code1code1code1', LIVE_SETTLE_MS: '20', PORT: '0' });
 
 const req = (port, method, p, { host = '1-2-3-4.sslip.io', token, body } = {}) =>
   new Promise((ok, no) => {
@@ -49,9 +49,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.ok(fs.readFileSync(path.join(tmp, 'telemetry/config.json'), 'utf8').includes('server.crt'));
 
   // 2) 등록 → 전용 주소, 토큰
-  const reg = await req(port, 'POST', '/api/register');
+  assert.strictEqual((await req(port, 'POST', '/api/register')).status, 403, '코드 없이는 못 들어옴');
+  assert.strictEqual((await req(port, 'POST', '/api/register', { body: { code: 'code1code1code1code2' } })).json.code, 'bad_code');
+  const reg = await req(port, 'POST', '/api/register', { body: { code: 'code1code1code1code1' } });
   assert.strictEqual(reg.status, 200);
-  const { id, host, token } = reg.json;
+  const { id, host } = reg.json;
+  let { token } = reg.json;
   assert.match(id, /^u-[a-z0-9]{8}$/);
   assert.strictEqual(host, `${id}.1-2-3-4.sslip.io`);
 
@@ -129,8 +132,12 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const lv = await req(port, 'POST', '/api/vehicle', { token, body: { vin: VIN, accessToken: 'AT-1', live: true } });
   assert.deepStrictEqual([lv.status, lv.json.live], [200, true], lv.text);
   assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(tmp, 'signed.json'), 'utf8')).fields, app.LIVE_FIELDS);
+  const sf = path.join(tmp, 'spaces', id, 'space.json');
+  const saved = fs.readFileSync(sf, 'utf8');
+  fs.writeFileSync(sf, JSON.stringify({ ...JSON.parse(saved), owner: false })); // 코드로 들어오지 않은 폰
   const other = await req(port, 'POST', '/api/vehicle', { token, body: { vin: '5YJ3E1EA1KF999998', accessToken: 'AT-1', live: true } });
   assert.deepStrictEqual([other.status, other.json.code], [409, 'owner_only']);
+  fs.writeFileSync(sf, saved);
   const got = [];
   const open = (since) => new Promise((ok) => {
     const r = http.get({ port, path: `/api/events?since=${since}`, headers: { host: '1-2-3-4.sslip.io', authorization: `Bearer ${token}` } }, (res) => {
@@ -211,6 +218,18 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
   // 9) 개인정보 처리방침
   assert.match((await req(port, 'GET', '/privacy')).text, /위치를 저장하지 않습니다/);
+
+  assert.match((await req(port, 'GET', '/connect')).text, /drivelog:\/\/server\?base=https%3A%2F%2F1-2-3-4\.sslip\.io[\s\S]*1\.2\.3\.4/);
+
+  // 9-2) 앱을 다시 깔면(새 코드) 예전 공간을 이어 쓰고, 예전 폰은 끊김. 코드 없는 옛 서버는 차가 있으면 닫힘
+  process.env.SETUP_CODE = 'code2code2code2code2';
+  assert.strictEqual((await req(port, 'POST', '/api/register', { body: { code: 'code1code1code1code1' } })).status, 403);
+  const again = await req(port, 'POST', '/api/register', { body: { code: 'code2code2code2code2' } });
+  assert.deepStrictEqual([again.json.id, again.json.cars], [id, 1]);
+  assert.strictEqual((await req(port, 'GET', '/api/me', { token })).status, 401);
+  process.env.SETUP_CODE = '';
+  assert.strictEqual((await req(port, 'POST', '/api/register')).status, 403);
+  token = again.json.token;
 
   // 10) 연결 해제 → 모두 삭제
   assert.strictEqual((await req(port, 'DELETE', '/api/me', { token })).status, 200);

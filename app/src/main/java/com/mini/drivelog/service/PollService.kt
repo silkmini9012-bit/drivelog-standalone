@@ -393,6 +393,12 @@ class PollService : Service() {
     /** 차를 "위치 직접 보내기" 방식으로 저절로 바꾼다 (사용자가 누를 것 없음). 만료 30일 전에는 새로 건다 */
     private suspend fun configLoop() {
         while (scope.isActive) {
+            // 구글 무료 체험(90일)이 끝나면 서버가 멈추므로 2주 전에 알려준다
+            val age = System.currentTimeMillis() - Prefs.serverSince
+            if (signalOn() && Prefs.serverSince > 0L && age > 76L * 86_400_000L && age < 200L * 86_400_000L && !Prefs.trialNoticed) {
+                Prefs.trialNoticed = true
+                alert("☁️ 구글 서버 무료 체험이 곧 끝나요", "90일이 지나면 서버가 멈춰서 기록이 안 돼요. 계속 쓰려면 구글 클라우드에서 유료 계정으로 바꿔야 하고, 한 달 5천원쯤 나올 수 있어요.", "https://console.cloud.google.com/billing")
+            }
             val renew = Prefs.telemetryExp * 1000L - System.currentTimeMillis() < 30L * 86_400_000L
             var wait = 6 * 3600_000L
             if (signalOn() && Prefs.vin.isNotBlank() && (!Prefs.telemetryLive || renew)) {

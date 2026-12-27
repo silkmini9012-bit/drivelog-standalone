@@ -11,19 +11,47 @@ import java.io.IOException
 import java.util.concurrent.TimeUnit
 
 /**
- * DriveLog 신호 서버 (server/ 폴더).
+ * 내 DriveLog 서버 (server/ 폴더). 사람마다 자기 구글 계정에 하나씩 만든다. 남의 서버와는 이어지지 않는다.
  * - 등록하면 전용 주소(u-xxxxxxxx.<서버주소>)를 받는다. 테슬라 공개키와 로그인 콜백은 그 주소에서 서버가 제공한다.
  * - 차가 서버로 기어를 보내고, 서버는 폰에 "출발(drive)/주차(park)" 신호를 보낸다.
  * - 운영자 본인 차는 위치·속도·배터리(pos)도 서버를 거쳐 폰으로 온다. 서버는 저장하지 않고 넘기기만 한다.
  */
 object SignalServer {
-    /** 운영 서버 주소. 서버 IP가 바뀌면 이 값만 바꾸면 된다. */
-    const val DEFAULT_BASE = "https://34-169-27-75.sslip.io"
+    /** 6.0까지 쓰던 주소. 그때 이미 연결된 폰을 그대로 이어 주는 데만 쓴다 (새로 까는 사람은 쓰지 않음) */
+    private const val LEGACY_BASE = "https://34-169-27-75.sslip.io"
+    const val DEFAULT_BASE = ""
 
-    @Volatile var baseUrl: String = DEFAULT_BASE
+    @Volatile private var testBase: String = ""
 
-    /** 서버 주소가 정해졌는지 (아직이면 예전 GitHub 방식으로 설정) */
-    val ready: Boolean get() = !baseUrl.contains("PLACEHOLDER")
+    /** 내 서버 주소. 아직 안 만들었으면 빈 값 */
+    var baseUrl: String
+        get() = testBase.ifBlank { Prefs.serverBase }
+        set(v) { testBase = v }
+
+    /** 예전 버전에서 이미 연결된 폰: 쓰던 서버를 '내 서버'로 기억 */
+    fun migrate() {
+        if (Prefs.serverBase.isBlank() && Prefs.serverToken.isNotBlank()) Prefs.serverBase = LEGACY_BASE
+        if (Prefs.serverSince == 0L && Prefs.serverToken.isNotBlank()) Prefs.serverSince = System.currentTimeMillis() - 7L * 86_400_000L
+    }
+
+    /** 구글 창에 붙여넣을 명령 */
+    fun setupCommand(): String =
+        "curl -fsSL https://raw.githubusercontent.com/silkmini9012-bit/drivelog-standalone/main/server/my-server.sh | bash -s -- ${Prefs.setupCode}"
+
+    /** "34.169.27.75", "https://34-169-27-75.sslip.io/connect" 등 → 서버 주소. 아니면 null */
+    fun parseBase(text: String): String? {
+        val m = Regex("""(\d{1,3})[.\- ]+(\d{1,3})[.\- ]+(\d{1,3})[.\- ]+(\d{1,3})(?!\d)""").find(text) ?: return null
+        val n = m.groupValues.drop(1).map { it.toInt() }
+        if (n.any { it > 255 } || n[0] == 0) return null
+        return "https://${n.joinToString("-")}.sslip.io"
+    }
+
+    /** 서버가 켜져 있는지 */
+    suspend fun alive(): Boolean =
+        runCatching { call(Request.Builder().url("$baseUrl/health").get().build()).optBoolean("ok") }.getOrDefault(false)
+
+    /** GitHub를 쓰던 옛 설정 단계는 더 이상 쓰지 않는다 */
+    val ready: Boolean get() = true
 
     class ServerException(val code: Int, message: String, val reason: String? = null) : Exception(message)
 
@@ -45,7 +73,8 @@ object SignalServer {
     /** 전용 주소 받기. 이미 있으면 그대로 쓴다. */
     suspend fun ensureRegistered(): String {
         if (isRegistered()) return Prefs.serverHost
-        val json = call(Request.Builder().url("$baseUrl/api/register").post("{}".toRequestBody(JSON)).build())
+        val json = call(Request.Builder().url("$baseUrl/api/register").post(JSONObject().put("code", Prefs.setupCode).toString().toRequestBody(JSON)).build())
+        Prefs.serverSince = System.currentTimeMillis()
         Prefs.serverToken = json.getString("token")
         Prefs.serverHost = json.getString("host")
         return Prefs.serverHost
@@ -80,6 +109,7 @@ object SignalServer {
         runCatching { call(authed("$baseUrl/api/me").delete().build()) }
         Prefs.serverToken = ""
         Prefs.serverHost = ""
+        Prefs.serverBase = ""
         Prefs.telemetryExp = 0L
         Prefs.telemetryLive = false
     }

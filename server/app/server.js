@@ -1,7 +1,7 @@
 'use strict';
-// DriveLog 신호 서버
+// DriveLog 개인 서버: 설치한 사람 한 명(폰 한 대)만 쓴다
 //  - 기본: 차 → 이 서버로 "기어(P/D/R/N)"만 받아 폰에 "출발" / "주차" 신호를 보냄 (SSE)
-//  - 운영자 본인 차 한 대만: 위치·속도·배터리도 받아 그대로 폰에 넘김. 메모리에서만 다루고(최대 5분) 디스크·로그에 쓰지 않음
+//  - 주인의 차 한 대만: 위치·속도·배터리도 받아 그대로 폰에 넘김. 메모리에서만 다루고(최대 5분) 디스크·로그에 쓰지 않음
 //    (폰이 테슬라에 직접 물어보면 1번에 약 2.8원, 차가 보내면 약 0.01원이라 이 방식을 씀)
 //  - 사용자마다 전용 주소 u-xxxxxx.<BASE_DOMAIN> 에서 테슬라 공개키 제공 (GitHub 불필요)
 //  저장하는 것: 공간 ID, 기기 토큰의 해시, 공개/개인 키, VIN의 해시, 마지막 신호 종류·시각. 그 외 없음
@@ -22,9 +22,9 @@ const API_BASE = process.env.TESLA_API_BASE || 'https://fleet-api.prd.na.vn.clou
 const KEY_PATH = '/.well-known/appspecific/com.tesla.3p.public-key.pem';
 const PARK_CONFIRM_MS = Number(process.env.PARK_CONFIRM_SECONDS || 60) * 1000;
 const EXP_DAYS = 300;
-const VERSION = 2;
+const VERSION = 3;
 const FIELDS = { Gear: { interval_seconds: 1 } }; // 기본: 위치 필드 없음
-// 운영자 본인 차에만 쓰는 설정. 간격은 기존 PC 앱과 같음
+// 주인의 차에만 쓰는 설정. 간격은 기존 PC 앱과 같음
 const LIVE_FIELDS = {
   ...FIELDS,
   Location: { interval_seconds: 10 },
@@ -77,7 +77,7 @@ function linkVin(s, vinHash) {
   m[vinHash] = [...new Set([...(m[vinHash] || []), s.id])];
   writeJson('vins.json', m);
 }
-// 위치 중계는 운영자 본인 차 한 대만. 처음 켠 차가 주인이 되고, 다른 차는 거절 (남의 위치를 다루지 않기 위해)
+// 위치 중계는 주인의 차 한 대만. 처음 켠 차가 주인이 되고, 다른 차는 거절 (남의 위치를 다루지 않기 위해)
 const ownerVin = () => readJson('owner.json', {}).vin || null;
 const isLive = (vinHash) => ownerVin() === vinHash;
 function unlinkSpace(s) {
@@ -99,6 +99,33 @@ function createSpace() {
   const token = crypto.randomBytes(32).toString('base64url');
   const s = saveSpace({ id, tokenHash: sha(token), createdAt: Date.now(), vins: [], last: null, seenAt: Date.now() });
   return { s, token };
+}
+// 이 서버의 연결 코드: 주인이 my-server.sh를 실행할 때 구글 서버 정보(metadata)에 넣어 둔 값.
+// 디스크에 저장하지 않고 필요할 때마다 읽으므로, 명령을 다시 실행하면 새 폰의 코드로 바로 바뀐다
+async function setupCode() {
+  if (process.env.SETUP_CODE != null) return process.env.SETUP_CODE;
+  try {
+    const r = await fetch('http://169.254.169.254/computeMetadata/v1/instance/attributes/drivelog-code', { headers: { 'Metadata-Flavor': 'Google' }, signal: AbortSignal.timeout(3000) });
+    return r.ok ? (await r.text()).trim() : '';
+  } catch {
+    return '';
+  }
+}
+/** 폰 연결. 코드가 맞으면 주인. 주인이 앱을 다시 깔았으면 예전 공간을 그대로 이어 쓴다(차 열쇠를 다시 안 넣어도 됨) */
+async function registerPhone(given) {
+  const code = await setupCode();
+  if (code) {
+    if (sha(given || '') !== sha(code)) return null;
+    const old = allSpaces().filter((x) => x.owner || x.vins.some(isLive)).sort((a, b) => (b.seenAt || 0) - (a.seenAt || 0))[0];
+    if (!old) {
+      const n = createSpace();
+      return { s: saveSpace(Object.assign(n.s, { owner: true })), token: n.token };
+    }
+    const token = crypto.randomBytes(32).toString('base64url'); // 예전 폰의 연결은 끊김
+    for (const r of listeners.get(old.id) || []) r.end();
+    return { s: saveSpace(Object.assign(old, { owner: true, tokenHash: sha(token), seenAt: Date.now() })), token };
+  }
+  return Object.keys(vinIndex()).length ? null : createSpace(); // 코드 없는 서버: 이미 차가 연결돼 있으면 아무도 새로 못 들어옴
 }
 function removeSpace(s) {
   unlinkSpace(s);
@@ -171,7 +198,8 @@ const SKIP_HINTS = {
 };
 async function configureVehicle(s, vin, accessToken, wantLive = false) {
   const vinHash = sha(vin);
-  if (wantLive && ownerVin() && !isLive(vinHash)) throw Object.assign(new Error('위치 받기는 운영자 본인 차에서만 돼요.'), { code: 'owner_only' });
+  // 연결 코드로 들어온 주인은 차를 바꿀 수 있음
+  if (wantLive && ownerVin() && !isLive(vinHash) && !s.owner) throw Object.assign(new Error('위치 받기는 서버 주인의 차에서만 돼요.'), { code: 'owner_only' });
   const exp = Math.floor(Date.now() / 1000) + EXP_DAYS * 86400;
   const ca = fs.readFileSync(P('telemetry', 'ca.crt'), 'utf8');
   const token = signConfig(s, { hostname: BASE, port: TELEMETRY_PORT, ca, exp, fields: wantLive ? LIVE_FIELDS : FIELDS });
@@ -289,6 +317,10 @@ const CALLBACK_HTML = `<!doctype html><html lang="ko"><head><meta charset="utf-8
 <body style="font-family:sans-serif;padding:40px 24px;text-align:center;font-size:20px"><p>DriveLog 앱으로 돌아가는 중이에요…</p>
 <p><a id="open" href="#" style="display:inline-block;padding:16px 28px;background:#3e7bfa;color:#fff;border-radius:12px;text-decoration:none">앱 열기</a></p>
 <script>var t='drivelog://auth-callback'+location.search;document.getElementById('open').href=t;location.replace(t);</script></body></html>`;
+const CONNECT_HTML = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>DriveLog 연결</title></head>
+<body style="font-family:sans-serif;padding:40px 24px;text-align:center;font-size:20px"><p>내 서버가 준비됐어요 ✅</p>
+<p><a href="drivelog://server?base=${encodeURIComponent('https://' + BASE)}" style="display:inline-block;padding:16px 28px;background:#3e7bfa;color:#fff;border-radius:12px;text-decoration:none">DriveLog 앱에 연결</a></p>
+<p style="font-size:16px;color:#666">앱이 안 열리면 앱에 이 숫자를 넣으세요<br><b style="font-size:24px;color:#111">${BASE.split('.')[0].replace(/-/g, '.')}</b></p></body></html>`;
 const PRIVACY = fs.readFileSync(path.join(__dirname, 'privacy.html'), 'utf8');
 
 async function handle(req, res) {
@@ -312,12 +344,15 @@ async function handle(req, res) {
   }
 
   if (p === '/' || p === '/privacy') return send(res, 200, PRIVACY, 'text/html; charset=utf-8');
+  if (p === '/connect') return send(res, 200, CONNECT_HTML, 'text/html; charset=utf-8');
   if (p === '/health') return send(res, 200, { ok: true, v: VERSION });
 
   try {
     if (p === '/api/register' && req.method === 'POST') {
       if (!regAllowed(clientIp(req))) return send(res, 429, { error: '잠시 후 다시 시도해 주세요.' });
-      const { s, token } = createSpace();
+      const reg = await registerPhone((await readBody(req)).code);
+      if (!reg) return send(res, 403, { error: '이 서버와 연결할 수 없어요. 앱에서 명령을 다시 복사해 구글 창에 붙여넣어 주세요.', code: 'bad_code' });
+      const { s, token } = reg;
       log('새 공간', s.id);
       // 공개키 주소의 HTTPS 인증서를 미리 받아 둠 (테슬라가 가져가기 전에)
       if (process.env.WARM_CERT !== '0') fetch(`https://${hostOf(s.id)}${KEY_PATH}`, { signal: AbortSignal.timeout(60000) }).catch(() => {});
