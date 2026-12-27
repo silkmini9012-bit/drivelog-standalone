@@ -192,6 +192,26 @@ object Prefs {
         get() = plain.getString("stopped_notice", "") ?: ""
         set(v) = plain.edit().putString("stopped_notice", v).apply()
 
+    /** 차가 위치·속도까지 서버로 보내 주는 상태인지 (true면 폰이 테슬라에 계속 물어보지 않는다) */
+    var telemetryLive: Boolean
+        get() = plain.getBoolean("telemetry_live", false)
+        set(v) = plain.edit().putBoolean("telemetry_live", v).apply()
+
+    /** 마지막으로 처리한 실시간 값의 서버 시각 (연결이 끊겼다 이어질 때 그 뒤부터 다시 받음) */
+    var lastLiveAt: Long
+        get() = plain.getLong("last_live_at", 0L)
+        set(v) = plain.edit().putLong("last_live_at", v).apply()
+
+    /** 마지막으로 처리한 출발/주차 신호의 서버 시각 */
+    var lastServerEventAt: Long
+        get() = plain.getLong("last_server_event_at", 0L)
+        set(v) = plain.edit().putLong("last_server_event_at", v).apply()
+
+    /** 충전 시작 때 배터리에 남아 있던 kWh (충전량 계산용) */
+    var chargeStartEnergy: Float
+        get() = plain.getFloat("charge_start_energy", -1f)
+        set(v) = plain.edit().putFloat("charge_start_energy", v).apply()
+
     var apiMonth: String
         get() = plain.getString("api_month", "") ?: ""
         set(v) = plain.edit().putString("api_month", v).apply()

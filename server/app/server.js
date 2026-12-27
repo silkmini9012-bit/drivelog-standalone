@@ -1,7 +1,8 @@
 'use strict';
 // DriveLog 신호 서버
-//  - 차 → 이 서버: "기어(P/D/R/N)" 하나만 받음. 위치·속도·배터리는 받지 않음 (텔레메트리 설정에 Gear만 넣음)
-//  - 이 서버 → 폰: "출발" / "주차" 신호만 보냄 (SSE). 위치 계산과 기록은 폰이 직접 테슬라에서 받아 폰에만 저장
+//  - 기본: 차 → 이 서버로 "기어(P/D/R/N)"만 받아 폰에 "출발" / "주차" 신호를 보냄 (SSE)
+//  - 운영자 본인 차 한 대만: 위치·속도·배터리도 받아 그대로 폰에 넘김. 메모리에서만 다루고(최대 5분) 디스크·로그에 쓰지 않음
+//    (폰이 테슬라에 직접 물어보면 1번에 약 2.8원, 차가 보내면 약 0.01원이라 이 방식을 씀)
 //  - 사용자마다 전용 주소 u-xxxxxx.<BASE_DOMAIN> 에서 테슬라 공개키 제공 (GitHub 불필요)
 //  저장하는 것: 공간 ID, 기기 토큰의 해시, 공개/개인 키, VIN의 해시, 마지막 신호 종류·시각. 그 외 없음
 const http = require('http');
@@ -11,6 +12,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { normalizeGear } = require('./lib/gear');
+const { Live } = require('./lib/live');
 
 const PORT = Number(process.env.PORT || 8080);
 const BASE = (process.env.BASE_DOMAIN || '').trim().toLowerCase();
@@ -20,7 +22,18 @@ const API_BASE = process.env.TESLA_API_BASE || 'https://fleet-api.prd.na.vn.clou
 const KEY_PATH = '/.well-known/appspecific/com.tesla.3p.public-key.pem';
 const PARK_CONFIRM_MS = Number(process.env.PARK_CONFIRM_SECONDS || 60) * 1000;
 const EXP_DAYS = 300;
-const FIELDS = { Gear: { interval_seconds: 1 } }; // ← 위치 필드 없음. 이 한 줄이 "위치를 안 받는다"의 핵심
+const VERSION = 2;
+const FIELDS = { Gear: { interval_seconds: 1 } }; // 기본: 위치 필드 없음
+// 운영자 본인 차에만 쓰는 설정. 간격은 기존 PC 앱과 같음
+const LIVE_FIELDS = {
+  ...FIELDS,
+  Location: { interval_seconds: 10 },
+  VehicleSpeed: { interval_seconds: 10 },
+  Odometer: { interval_seconds: 30 },
+  BatteryLevel: { interval_seconds: 60 },
+  EnergyRemaining: { interval_seconds: 30 },
+  DetailedChargeState: { interval_seconds: 60 },
+};
 const log = (...a) => console.log(new Date().toISOString(), ...a);
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest('hex');
 
@@ -64,6 +77,9 @@ function linkVin(s, vinHash) {
   m[vinHash] = [...new Set([...(m[vinHash] || []), s.id])];
   writeJson('vins.json', m);
 }
+// 위치 중계는 운영자 본인 차 한 대만. 처음 켠 차가 주인이 되고, 다른 차는 거절 (남의 위치를 다루지 않기 위해)
+const ownerVin = () => readJson('owner.json', {}).vin || null;
+const isLive = (vinHash) => ownerVin() === vinHash;
 function unlinkSpace(s) {
   const m = vinIndex();
   for (const k of Object.keys(m)) {
@@ -86,6 +102,10 @@ function createSpace() {
 }
 function removeSpace(s) {
   unlinkSpace(s);
+  for (const h of s.vins) if (isLive(h) && !vinIndex()[h]) {
+    writeJson('owner.json', {});
+    live.forget(h);
+  }
   fs.rmSync(P('spaces', s.id), { recursive: true, force: true });
 }
 
@@ -149,10 +169,12 @@ const SKIP_HINTS = {
   unsupported_hardware: '이 차는 실시간 알림을 지원하지 않아요.',
   max_configs: '이 차에 연결된 다른 앱이 너무 많아요. 안 쓰는 앱 연결을 해제해 주세요.',
 };
-async function configureVehicle(s, vin, accessToken) {
+async function configureVehicle(s, vin, accessToken, wantLive = false) {
+  const vinHash = sha(vin);
+  if (wantLive && ownerVin() && !isLive(vinHash)) throw Object.assign(new Error('위치 받기는 운영자 본인 차에서만 돼요.'), { code: 'owner_only' });
   const exp = Math.floor(Date.now() / 1000) + EXP_DAYS * 86400;
   const ca = fs.readFileSync(P('telemetry', 'ca.crt'), 'utf8');
-  const token = signConfig(s, { hostname: BASE, port: TELEMETRY_PORT, ca, exp, fields: FIELDS });
+  const token = signConfig(s, { hostname: BASE, port: TELEMETRY_PORT, ca, exp, fields: wantLive ? LIVE_FIELDS : FIELDS });
   const res = await teslaApi('POST', '/api/1/vehicles/fleet_telemetry_config_jws', accessToken, { vins: [vin], token });
   const r = res.response || res;
   const skipped = Object.entries(r.skipped_vehicles || {}).find(([, list]) => Array.isArray(list) && list.includes(vin));
@@ -162,12 +184,27 @@ async function configureVehicle(s, vin, accessToken) {
   s.exp = exp;
   saveSpace(s);
   linkVin(s, h);
-  return { exp };
+  if (wantLive) writeJson('owner.json', { vin: h });
+  else if (isLive(h)) {
+    writeJson('owner.json', {});
+    live.forget(h);
+  }
+  return { exp, live: wantLive };
 }
 
 // ───────── 기어 → 출발 / 주차 ─────────
 const listeners = new Map(); // spaceId → Set(res)
 const phase = new Map(); // vinHash → { phase, timer }
+const live = new Live({
+  send: (h, snap) => broadcast(h, 'pos', snap),
+  isDriving: (h) => phase.get(h)?.phase === 'driving',
+  settleMs: Number(process.env.LIVE_SETTLE_MS || 300),
+});
+function broadcast(vinHash, type, data) {
+  for (const id of vinIndex()[vinHash] || []) {
+    for (const res of listeners.get(id) || []) res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
+  }
+}
 function emit(vinHash, type) {
   const at = Date.now();
   for (const id of vinIndex()[vinHash] || []) {
@@ -175,8 +212,8 @@ function emit(vinHash, type) {
     if (!s) continue;
     s.last = { type, at };
     saveSpace(s);
-    for (const res of listeners.get(id) || []) res.write(`event: ${type}\ndata: ${JSON.stringify({ type, at })}\n\n`);
   }
+  broadcast(vinHash, type, { type, at, ...(isLive(vinHash) ? { snap: live.snapshot(vinHash) } : {}) });
   log(`신호 ${type} → ${(vinIndex()[vinHash] || []).length}명`);
 }
 function onGear(vin, raw) {
@@ -205,7 +242,10 @@ function onGear(vin, raw) {
 }
 function onTelemetry(topic, payload) {
   const [, vin, kind, field] = topic.split('/');
-  if (kind === 'v' && field === 'Gear') onGear(vin, payload); // 다른 필드는 와도 버림
+  if (kind !== 'v') return;
+  if (field === 'Gear') return onGear(vin, payload);
+  const h = sha(vin);
+  if (isLive(h)) live.field(h, field, payload); // 본인 차가 아니면 다른 필드는 와도 버림
 }
 
 // ───────── 웹 ─────────
@@ -243,7 +283,7 @@ function regAllowed(ip) {
   regLog.set(ip, list);
   return true;
 }
-const me = (s) => ({ id: s.id, host: hostOf(s.id), cars: s.vins.length, exp: s.exp || null, last: s.last });
+const me = (s) => ({ v: VERSION, live: s.vins.some(isLive), id: s.id, host: hostOf(s.id), cars: s.vins.length, exp: s.exp || null, last: s.last });
 
 const CALLBACK_HTML = `<!doctype html><html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>DriveLog 연결</title></head>
 <body style="font-family:sans-serif;padding:40px 24px;text-align:center;font-size:20px"><p>DriveLog 앱으로 돌아가는 중이에요…</p>
@@ -272,7 +312,7 @@ async function handle(req, res) {
   }
 
   if (p === '/' || p === '/privacy') return send(res, 200, PRIVACY, 'text/html; charset=utf-8');
-  if (p === '/health') return send(res, 200, { ok: true });
+  if (p === '/health') return send(res, 200, { ok: true, v: VERSION });
 
   try {
     if (p === '/api/register' && req.method === 'POST') {
@@ -301,10 +341,10 @@ async function handle(req, res) {
       return send(res, 200, { ok: true });
     }
     if (p === '/api/vehicle' && req.method === 'POST') {
-      const { vin, accessToken } = await readBody(req);
+      const { vin, accessToken, live: wantLive } = await readBody(req);
       if (!/^[A-HJ-NPR-Z0-9]{17}$/.test(String(vin || '')) || !accessToken) return send(res, 400, { error: 'VIN 또는 로그인 정보가 없어요.' });
       try {
-        return send(res, 200, await configureVehicle(s, vin, accessToken));
+        return send(res, 200, await configureVehicle(s, vin, accessToken, wantLive === true));
       } catch (e) {
         log('차 설정 실패', e.message.replace(/[A-HJ-NPR-Z0-9]{17}/g, '***'));
         return send(res, e.code ? 409 : 502, { error: e.message, code: e.code || null });
@@ -313,6 +353,9 @@ async function handle(req, res) {
     if (p === '/api/events' && req.method === 'GET') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
       res.write(`event: hello\ndata: ${JSON.stringify(me(s))}\n\n`);
+      // 끊겨 있던 동안의 위치를 이어서 보냄 (메모리에 남은 최대 5분)
+      const since = Number(url.searchParams.get('since') || 0);
+      if (since > 0) for (const h of s.vins.filter(isLive)) for (const x of live.since(h, since)) res.write(`event: pos\ndata: ${JSON.stringify(x)}\n\n`);
       const set = listeners.get(s.id) || new Set();
       set.add(res);
       listeners.set(s.id, set);
@@ -343,7 +386,7 @@ function start() {
   if (process.env.MQTT_URL !== 'none') {
     const mqtt = require('mqtt');
     const c = mqtt.connect(process.env.MQTT_URL || 'mqtt://mosquitto:1883', { reconnectPeriod: 3000 });
-    c.on('connect', () => c.subscribe('tesla/+/v/Gear'));
+    c.on('connect', () => c.subscribe('tesla/+/v/+'));
     c.on('message', (t, m) => {
       try {
         onTelemetry(t, m);
@@ -353,8 +396,9 @@ function start() {
     });
   }
   setInterval(cleanup, 24 * 3600e3);
+  setInterval(() => live.tick(), 10_000);
   return server;
 }
 
 if (require.main === module) start();
-module.exports = { start, handle, onTelemetry, configureVehicle, FIELDS, sha };
+module.exports = { start, handle, onTelemetry, configureVehicle, FIELDS, LIVE_FIELDS, sha };

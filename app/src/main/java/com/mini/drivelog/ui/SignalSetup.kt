@@ -85,7 +85,8 @@ fun RealtimeSignalCard(autoTry: Boolean = true) {
         )
         if (on) {
             Text(
-                "차가 출발하면 바로 알려드려요.\n위치는 서버로 가지 않아요.",
+                "차가 출발하면 바로 알려드려요.\n" +
+                    if (Prefs.telemetryLive) "차가 위치를 직접 보내줘요 ✅\n서버에는 저장하지 않아요." else "차가 위치를 직접 보내는 방식으로\n저절로 바꾸는 중이에요.",
                 fontSize = 18.sp,
                 lineHeight = 26.sp,
                 textAlign = TextAlign.Center,

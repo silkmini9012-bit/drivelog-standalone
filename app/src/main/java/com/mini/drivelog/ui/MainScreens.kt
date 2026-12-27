@@ -627,7 +627,7 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
         Spacer(Modifier.height(16.dp))
         Text(
             "이번 달 테슬라 사용: ${com.mini.drivelog.data.ApiBudget.used()}번 / 무료 약 5,000번" +
-                "\n(4,000번부터 아껴 쓰고, 4,700번에서 다음 달까지 멈춰요 → 요금 0원)",
+                (if (Prefs.telemetryLive) "\n(지금은 차가 직접 보내줘서 거의 안 써요. 1,000번에서 멈춰요)" else "\n(3,500번부터 아껴 쓰고, 4,300번에서 다음 달까지 멈춰요)"),
             fontSize = 14.sp
         )
         Text("마지막으로 받은 차 정보: ${Prefs.lastDataSections.ifBlank { "아직 없음" }}", fontSize = 14.sp)

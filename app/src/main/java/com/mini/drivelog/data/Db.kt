@@ -306,12 +306,12 @@ class DriveDb(context: Context) :
         return added to skipped
     }
 
-    fun addPosition(driveId: Long, s: VehicleSnapshot) {
+    fun addPosition(driveId: Long, s: VehicleSnapshot, atMs: Long = System.currentTimeMillis()) {
         val lat = s.latitude ?: return
         val lng = s.longitude ?: return
         val values = ContentValues().apply {
             put("drive_id", driveId)
-            put("ts", System.currentTimeMillis())
+            put("ts", atMs)
             put("lat", lat)
             put("lng", lng)
             put("speed_kmh", s.speedKmh)

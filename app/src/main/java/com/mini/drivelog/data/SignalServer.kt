@@ -13,7 +13,8 @@ import java.util.concurrent.TimeUnit
 /**
  * DriveLog 신호 서버 (server/ 폴더).
  * - 등록하면 전용 주소(u-xxxxxxxx.<서버주소>)를 받는다. 테슬라 공개키와 로그인 콜백은 그 주소에서 서버가 제공한다.
- * - 차는 서버로 "기어"만 보낸다. 서버는 폰에 "출발(drive)/주차(park)" 신호만 보낸다. 위치는 서버로 가지 않는다.
+ * - 차가 서버로 기어를 보내고, 서버는 폰에 "출발(drive)/주차(park)" 신호를 보낸다.
+ * - 운영자 본인 차는 위치·속도·배터리(pos)도 서버를 거쳐 폰으로 온다. 서버는 저장하지 않고 넘기기만 한다.
  */
 object SignalServer {
     /** 운영 서버 주소. 서버 IP가 바뀌면 이 값만 바꾸면 된다. */
@@ -54,10 +55,22 @@ object SignalServer {
     suspend fun keyReady(): Boolean =
         runCatching { call(authed("$baseUrl/api/me?check=key").get().build()).optBoolean("keyReady") }.getOrDefault(false)
 
-    /** 차에 "기어만 보내기" 설정. 실패 시 ServerException.reason = missing_key 등 */
+    /** 서버가 위치 중계를 지원하는 버전인지 */
+    suspend fun supportsLive(): Boolean = call(authed("$baseUrl/api/me").get().build()).optInt("v", 1) >= 2
+
+    /**
+     * 차에 "기어 + 위치·속도·배터리 보내기" 설정. 본인 차가 아니라고 거절되면 기어만 받는다.
+     * 실패 시 ServerException.reason = missing_key 등
+     */
     suspend fun configureVehicle(vin: String, accessToken: String): Long {
-        val body = JSONObject().put("vin", vin).put("accessToken", accessToken).toString()
-        val json = call(authed("$baseUrl/api/vehicle").post(body.toRequestBody(JSON)).build())
+        suspend fun send(live: Boolean): JSONObject {
+            val body = JSONObject().put("vin", vin).put("accessToken", accessToken).put("live", live).toString()
+            return call(authed("$baseUrl/api/vehicle").post(body.toRequestBody(JSON)).build())
+        }
+        val json = try { send(true) } catch (e: ServerException) {
+            if (e.reason == "owner_only") send(false) else throw e
+        }
+        Prefs.telemetryLive = json.optBoolean("live")
         Prefs.telemetryExp = json.optLong("exp")
         return Prefs.telemetryExp
     }
@@ -68,10 +81,11 @@ object SignalServer {
         Prefs.serverToken = ""
         Prefs.serverHost = ""
         Prefs.telemetryExp = 0L
+        Prefs.telemetryLive = false
     }
 
     fun eventsRequest(): Request =
-        authed("$baseUrl/api/events").header("Accept", "text/event-stream").get().build()
+        authed("$baseUrl/api/events?since=${Prefs.lastLiveAt}").header("Accept", "text/event-stream").get().build()
 
     private fun authed(url: String): Request.Builder =
         Request.Builder().url(url).header("Authorization", "Bearer ${Prefs.serverToken}")

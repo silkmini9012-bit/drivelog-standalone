@@ -20,7 +20,7 @@ const fake = http.createServer((req, res) => {
   });
 });
 
-Object.assign(process.env, { DATA_DIR: tmp, BASE_DOMAIN: '1-2-3-4.sslip.io', MQTT_URL: 'none', TESLA_JWS: jws, PARK_CONFIRM_SECONDS: '0.3', WARM_CERT: '0', PORT: '0' });
+Object.assign(process.env, { DATA_DIR: tmp, BASE_DOMAIN: '1-2-3-4.sslip.io', MQTT_URL: 'none', TESLA_JWS: jws, PARK_CONFIRM_SECONDS: '0.3', WARM_CERT: '0', LIVE_SETTLE_MS: '20', PORT: '0' });
 
 const req = (port, method, p, { host = '1-2-3-4.sslip.io', token, body } = {}) =>
   new Promise((ok, no) => {
@@ -125,8 +125,92 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   assert.strictEqual((await req(port, 'GET', '/api/me', { token })).json.last.type, 'park');
   assert.ok(!execAll(tmp).includes('37.5'), '위치가 저장되면 안 됨');
 
+  // 8-2) 본인 차 위치 중계: 켜기 → 설정에 위치 포함, 값은 폰으로만 가고 디스크에 안 남음, 다른 차는 거절
+  const lv = await req(port, 'POST', '/api/vehicle', { token, body: { vin: VIN, accessToken: 'AT-1', live: true } });
+  assert.deepStrictEqual([lv.status, lv.json.live], [200, true], lv.text);
+  assert.deepStrictEqual(JSON.parse(fs.readFileSync(path.join(tmp, 'signed.json'), 'utf8')).fields, app.LIVE_FIELDS);
+  const other = await req(port, 'POST', '/api/vehicle', { token, body: { vin: '5YJ3E1EA1KF999998', accessToken: 'AT-1', live: true } });
+  assert.deepStrictEqual([other.status, other.json.code], [409, 'owner_only']);
+  const got = [];
+  const open = (since) => new Promise((ok) => {
+    const r = http.get({ port, path: `/api/events?since=${since}`, headers: { host: '1-2-3-4.sslip.io', authorization: `Bearer ${token}` } }, (res) => {
+      res.setEncoding('utf8');
+      let buf = '';
+      res.on('error', () => {});
+      res.on('data', (c) => {
+        buf += c;
+        let i;
+        while ((i = buf.indexOf('\n\n')) >= 0) {
+          const m = /event: (\w+)\ndata: (.*)/.exec(buf.slice(0, i));
+          buf = buf.slice(i + 2);
+          if (m) got.push([m[1], JSON.parse(m[2])]);
+        }
+      });
+      ok(r);
+    });
+    r.on('error', () => {});
+  });
+  const T = (f, v) => app.onTelemetry(`tesla/${VIN}/v/${f}`, Buffer.from(v));
+  const l1 = await open(0);
+  await sleep(50);
+  T('Location', '{"latitude":37.511111,"longitude":127.1}'); // 주차 중 위치는 폰으로도 안 보냄
+  await sleep(80);
+  assert.deepStrictEqual(got.map((x) => x[0]), ['hello']);
+  T('Gear', '"ShiftStateD"');
+  T('Location', '{"latitude":37.522222,"longitude":127.11}');
+  T('VehicleSpeed', '37.28');
+  T('Odometer', '15343.0');
+  T('BatteryLevel', '55.7');
+  T('EnergyRemaining', '34.9');
+  await sleep(80);
+  assert.deepStrictEqual(got.map((x) => x[0]), ['hello', 'drive', 'pos'], '한 묶음은 한 번만');
+  const pos = got[2][1];
+  assert.deepStrictEqual([pos.lat, pos.lng, pos.speed, pos.battery, pos.energy, pos.driving], [37.522222, 127.11, 60, 55.7, 34.9, true]);
+  assert.ok(Math.abs(pos.odo - 24692.165) < 0.01, `마일→km ${pos.odo}`);
+  l1.destroy(); // 끊긴 사이의 위치를 다시 이어 받음
+  await sleep(50);
+  T('Location', '{"latitude":37.533333,"longitude":127.12}');
+  await sleep(80);
+  got.length = 0;
+  const l2 = await open(pos.at);
+  await sleep(60);
+  assert.deepStrictEqual(got.map((x) => [x[0], x[1].lat]), [['hello', undefined], ['pos', 37.533333]]);
+  T('Gear', '"ShiftStateP"');
+  await sleep(450);
+  assert.strictEqual(got.at(-1)[0], 'park');
+  assert.deepStrictEqual([got.at(-1)[1].snap.lat, got.at(-1)[1].snap.driving], [37.533333, false]);
+  got.length = 0; // 충전
+  T('DetailedChargeState', '"DetailedChargeStateCharging"');
+  await sleep(60);
+  assert.deepStrictEqual([got[0][0], got[0][1].charge], ['pos', 'Charging']);
+  const disk = execAll(tmp);
+  for (const x of ['37.51', '37.52', '37.53', '127.1', VIN]) assert.ok(!disk.includes(x), `디스크에 ${x}가 남으면 안 됨`);
+  // 다시 기어만으로 돌리면 위치는 버림
+  assert.strictEqual((await req(port, 'POST', '/api/vehicle', { token, body: { vin: VIN, accessToken: 'AT-1' } })).json.live, false);
+  got.length = 0;
+  T('Gear', '"ShiftStateD"');
+  T('Location', '{"latitude":37.544444,"longitude":127.13}');
+  await sleep(80);
+  assert.deepStrictEqual(got.map((x) => x[0]), ['drive']);
+  assert.ok(!('snap' in got[0][1]));
+  l2.destroy();
+
+  // 8-3) 값이 안 바뀌어도(신호 대기) 주행 중이면 30초마다 다시 알리고, 차가 5분 조용하면 멈춤. 메모리는 5분치만
+  {
+    const { Live } = require('../lib/live');
+    let t = 1e12;
+    const out = [];
+    const L = new Live({ send: (_, s) => out.push(s), isDriving: () => true, now: () => t, settleMs: 0 });
+    L.field('h', 'Location', '{"latitude":37.5,"longitude":127}');
+    await sleep(10);
+    for (let i = 0; i < 120; i++) (t += 10_000), L.tick(); // 20분
+    assert.strictEqual(out.length, 1 + 9);
+    assert.strictEqual(L.since('h', 0).length, 0);
+    L.forget('h');
+  }
+
   // 9) 개인정보 처리방침
-  assert.match((await req(port, 'GET', '/privacy')).text, /위치를 받지도, 저장하지도 않습니다/);
+  assert.match((await req(port, 'GET', '/privacy')).text, /위치를 저장하지 않습니다/);
 
   // 10) 연결 해제 → 모두 삭제
   assert.strictEqual((await req(port, 'DELETE', '/api/me', { token })).status, 200);
