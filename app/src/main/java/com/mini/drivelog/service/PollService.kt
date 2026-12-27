@@ -397,7 +397,7 @@ class PollService : Service() {
             val age = System.currentTimeMillis() - Prefs.serverSince
             if (signalOn() && Prefs.serverSince > 0L && age > 76L * 86_400_000L && age < 200L * 86_400_000L && !Prefs.trialNoticed) {
                 Prefs.trialNoticed = true
-                alert("☁️ 구글 서버 무료 체험이 곧 끝나요", "90일이 지나면 서버가 멈춰서 기록이 안 돼요. 계속 쓰려면 구글 클라우드에서 유료 계정으로 바꿔야 하고, 한 달 5천원쯤 나올 수 있어요.", "https://console.cloud.google.com/billing")
+                alert("☁️ 구글 서버 무료 체험이 곧 끝나요", "90일이 지나면 서버가 멈춰서 기록이 안 돼요. 계속 쓰려면 구글 클라우드에서 유료 계정으로 업그레이드하세요. 무료 등급 크기라 보통 0원이지만, 먼저 요금 보고서에서 0원인지 확인하세요.", "https://console.cloud.google.com/billing")
             }
             val renew = Prefs.telemetryExp * 1000L - System.currentTimeMillis() < 30L * 86_400_000L
             var wait = 6 * 3600_000L

@@ -119,8 +119,8 @@ fun MyServerSetup(onConnected: () -> Unit) {
         )
         Spacer(Modifier.height(16.dp))
         Text(
-            "90일 뒤에는 서버가 멈춰요. 계속 쓰려면 구글에서 직접 유료 계정으로 바꿔야 하고, " +
-                "그때부터는 서버 주소 요금이 한 달 5천원쯤 나올 수 있어요. 끝나기 전에 앱이 알려드려요.",
+            "90일 체험이 끝나면 구글에서 '유료 계정으로 업그레이드'를 한 번 해야 서버가 안 멈춰요. " +
+                "이 서버는 구글 무료 등급 크기라 업그레이드한 뒤에도 보통 0원이에요. 요금이 생기면 구글이 메일로 알려줘요. 끝나기 전에 앱이 알려드려요.",
             style = center(15), color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f), modifier = Modifier.fillMaxWidth()
         )
     }
