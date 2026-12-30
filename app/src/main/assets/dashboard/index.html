@@ -47,6 +47,33 @@
   .trip .t { font-weight:600; }
   .trip .d { margin-left:auto; text-align:right; }
   .trip .km { font-weight:700; font-size:17px; }
+  /* 주행 목록: 달 → 날짜 → 주행 */
+  .lhead { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:22px 4px 10px; }
+  .lhead h2 { margin:0; }
+  .lseg { display:flex; border:1px solid var(--line); border-radius:10px; overflow:hidden; background:var(--card); }
+  .lseg button { border:0; background:transparent; color:var(--sub); padding:9px 12px; font-size:13px; font-weight:600; }
+  .lseg button.on { background:var(--accent); color:#fff; }
+  .lmon { width:100%; display:flex; align-items:center; gap:8px; text-align:left; border:1px solid var(--line); background:var(--card); color:var(--text); border-radius:12px; padding:14px; margin-bottom:8px; }
+  .lmon b { font-size:16px; white-space:nowrap; }
+  .lmon .sum { margin-left:auto; color:var(--sub); font-size:13px; white-space:nowrap; }
+  .lmon .ar { color:var(--sub); font-size:16px; transition:transform .15s; }
+  .lmon[aria-expanded=true] .ar { transform:rotate(90deg); }
+  .lbody { margin-bottom:14px; }
+  .lday { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:14px 4px 6px; font-size:14px; }
+  .lday b { white-space:nowrap; }
+  .lday .sub { white-space:nowrap; }
+  .lday .dayplay { margin-left:auto; padding:7px 12px; font-size:13px; white-space:nowrap; }
+  .lcard { padding:0; overflow:hidden; }
+  .lrow { display:flex; align-items:center; gap:10px; padding:12px 14px; cursor:pointer; }
+  .lrow + .lrow { border-top:1px solid var(--line); }
+  .lrow:active { background:var(--line); }
+  .lrow .a { min-width:0; flex:1; }
+  .lrow .tm { font-weight:600; font-size:16px; font-variant-numeric:tabular-nums; white-space:nowrap; }
+  .lrow .tm .pk { font-size:12px; font-weight:700; color:var(--accent); margin-left:6px; }
+  .lrow .sub { font-size:13px; }
+  .lrow .km { font-weight:700; font-size:18px; white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .lrow .km small { font-size:12px; font-weight:500; color:var(--sub); margin-left:2px; }
+  .lrow.still .tm, .lrow.still .km { color:var(--sub); font-weight:500; }
   .pill { display:inline-block; font-size:11px; padding:2px 7px; border-radius:99px; background:var(--line); color:var(--sub); margin-left:6px; }
   .pill.live { background:var(--good); color:#06281b; }
   .empty { text-align:center; color:var(--sub); padding:40px 10px; }
@@ -148,7 +175,7 @@
   <div class="card chart"><div id="chart"></div></div>
   <h2>월별 리포트</h2>
   <div id="months"></div>
-  <h2>주행 목록</h2>
+  <div class="lhead"><h2 id="listTitle">주행 목록</h2><div class="lseg"><button data-l="all" onclick="setListMode('all')">전체 기록</button><button data-l="period" onclick="setListMode('period')">위 기간만</button></div></div>
   <div id="list"></div>
 </main>
 
@@ -337,17 +364,42 @@ function renderChart(list, from, to) {
   }, { passive: true });
 })();
 
-function renderList(list) {
-  if (!list.length) { document.getElementById('list').innerHTML = '<div class="empty">아직 이 기간의 주행 기록이 없어요.<br>차를 출발→주차하면 자동으로 기록돼요.</div>'; return; }
-  let html = '', last = '';
-  list.forEach(t => {
-    const k = dayKey(t.start);
-    if (k !== last) { html += `<div class="day"><span>${dayLabel(k)}</span><button class="dayplay" onclick="openDay('${k}')">▶ 하루 경로 재생</button></div>`; last = k; }
-    html += `<div class="card trip" onclick="openDetail('${t.id}')">
-      <div><div class="t">${hm(t.start)} → ${hm(t.end)}</div><div class="sub">${dur(t.durationMin)} · 평균 ${t.avgSpeedKmh}km/h${t.batteryUsed != null ? ` · 🔋${t.batteryUsed}%` : ''}${t.whPerKm != null ? ` · ⚡${t.whPerKm}Wh/km` : ''}${(() => { const fl = floorOf(t); return fl ? ` · 🅿️${fl}` : ''; })()}</div></div>
-      <div class="d"><div class="km">${t.distanceKm.toFixed(1)}<span class="sub"> km</span></div></div></div>`;
+// 주행 목록: 기본은 위 기간 버튼과 상관없이 저장된 기록 전부. 달을 누르면 펼쳐지고, 펼친 달만 그린다
+let listMode = 'all'; try { listMode = localStorage.getItem('listMode') || 'all'; } catch {}
+const openMonths = {};
+function setListMode(m) { listMode = m; try { localStorage.setItem('listMode', m); } catch {} renderList(periodTrips()); }
+function toggleMonth(k) { openMonths[k] = !openMonths[k]; renderList(periodTrips()); }
+const sumKm = (l) => l.reduce((a, t) => a + (t.distanceKm || 0), 0);
+const kmText = (v) => v >= 1000 ? Math.round(v).toLocaleString('ko-KR') : v.toFixed(1);
+function groupBy(l, f) { const m = new Map(); l.forEach(t => { const k = f(t); m.has(k) ? m.get(k).push(t) : m.set(k, [t]); }); return m; }
+function daysHtml(l) {
+  let h = '';
+  groupBy(l, t => dayKey(t.start)).forEach((ts, k) => {
+    h += `<div class="lday"><b>${dayLabel(k)}</b><span class="sub">${ts.length}회 · ${kmText(sumKm(ts))}km</span><button class="dayplay" onclick="openDay('${k}')">▶ 경로 재생</button></div><div class="card lcard">`;
+    ts.forEach(t => {
+      const fl = floorOf(t), still = !(t.distanceKm >= 0.1);
+      const info = still ? '거의 안 움직임' : [dur(t.durationMin), `${t.avgSpeedKmh}km/h`, t.batteryUsed != null ? `🔋${t.batteryUsed}%` : '', t.whPerKm > 0 ? `⚡${t.whPerKm}` : ''].filter(Boolean).join(' · ');
+      h += `<div class="lrow${still ? ' still' : ''}" onclick="openDetail('${t.id}')"><div class="a"><div class="tm">${hm(t.start)} → ${hm(t.end)}${fl ? `<span class="pk">🅿️ ${fl}</span>` : ''}</div><div class="sub">${info}</div></div><div class="km">${(t.distanceKm || 0).toFixed(1)}<small>km</small></div></div>`;
+    });
+    h += '</div>';
   });
-  document.getElementById('list').innerHTML = html;
+  return h;
+}
+function renderList(list) {
+  const all = listMode === 'all', l = all ? trips : list, box = document.getElementById('list');
+  document.querySelectorAll('.lseg button').forEach(b => b.classList.toggle('on', b.dataset.l === listMode));
+  document.getElementById('listTitle').textContent = `주행 목록 ${l.length}회`;
+  if (!l.length) { box.innerHTML = `<div class="empty">${all ? '아직 주행 기록이 없어요.<br>차를 출발→주차하면 자동으로 기록돼요.' : '이 기간에는 주행 기록이 없어요.<br>위의 "전체 기록"을 누르면 모두 볼 수 있어요.'}</div>`; return; }
+  if (!all) { box.innerHTML = daysHtml(l); return; }
+  let html = '', first = true;
+  groupBy(l, t => dayKey(t.start).slice(0, 7)).forEach((ts, k) => {
+    if (first && openMonths[k] === undefined) openMonths[k] = true;   // 가장 최근 달은 펼쳐 둠
+    first = false;
+    const on = !!openMonths[k];
+    html += `<button class="lmon" aria-expanded="${on}" onclick="toggleMonth('${k}')"><b>${+k.slice(0, 4)}년 ${+k.slice(5)}월</b><span class="sum">${ts.length}회 · ${kmText(sumKm(ts))}km</span><span class="ar">›</span></button>`;
+    if (on) html += `<div class="lbody">${daysHtml(ts)}</div>`;
+  });
+  box.innerHTML = html;
 }
 
 let liveTimer = null, liveFirst = true;

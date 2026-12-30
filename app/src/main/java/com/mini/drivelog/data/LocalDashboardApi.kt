@@ -74,13 +74,13 @@ object LocalDashboardApi {
 
     private fun trips(db: DriveDb): JSONArray {
         val arr = JSONArray()
-        db.listDrives(5000).filter { it.endAt != null }.sortedByDescending { it.startAt }
+        db.listDrives(100_000).filter { it.endAt != null }.sortedByDescending { it.startAt }
             .forEach { arr.put(summary(it)) }
         return arr
     }
 
     private fun trip(db: DriveDb, id: String): JSONObject? {
-        val d = db.listDrives(5000).firstOrNull { it.endAt != null && tripId(it.startAt) == id } ?: return null
+        val d = db.listDrives(100_000).firstOrNull { it.endAt != null && tripId(it.startAt) == id } ?: return null
         return summary(d).put("points", points(db, d.id))
     }
 

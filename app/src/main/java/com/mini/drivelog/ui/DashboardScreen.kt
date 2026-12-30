@@ -59,7 +59,9 @@ object DashboardDebug {
 fun DashboardScreen(onOpenSettings: () -> Unit) {
     val context = LocalContext.current
     // 상세/실시간 화면(주소에 #)에서는 설정 버튼을 숨겨 내용을 가리지 않게
-    var showFab by remember { mutableStateOf(true) }
+    var inDetail by remember { mutableStateOf(false) }
+    // 목록을 내려 볼 때도 설정 버튼이 거리 숫자를 가리지 않게, 맨 위에 있을 때만 보인다
+    var atTop by remember { mutableStateOf(true) }
     // 실시간 지도에 '내 위치'를 그리려면 폰 위치 권한이 필요 (위치는 이 화면에서만 쓰고 어디에도 보내지 않음)
     val geo = remember { arrayOfNulls<Pair<String, GeolocationPermissions.Callback>>(1) }
     val locLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
@@ -86,9 +88,10 @@ fun DashboardScreen(onOpenSettings: () -> Unit) {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true // 층 기록·재생 설정 저장 (localStorage)
             settings.setGeolocationEnabled(true)
+            setOnScrollChangeListener { _, _, y, _, _ -> atTop = y < 60 }
             webViewClient = object : WebViewClient() {
                 override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
-                    showFab = url?.contains('#') != true
+                    inDetail = url?.contains('#') == true
                 }
                 override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
                     loader.shouldInterceptRequest(request.url)
@@ -140,7 +143,7 @@ fun DashboardScreen(onOpenSettings: () -> Unit) {
     }
     Box(Modifier.fillMaxSize()) {
         AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize())
-        if (showFab) IconButton(
+        if (!inDetail && atTop) IconButton(
             onClick = onOpenSettings,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
