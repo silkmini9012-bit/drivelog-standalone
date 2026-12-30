@@ -121,7 +121,7 @@ fun RouteAppDialog(onPick: (RouteApp) -> Unit, onClose: () -> Unit) {
         Surface(shape = RoundedCornerShape(24.dp), color = c.surfaceContainerHigh) {
             Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 10.dp)) {
                 Text("어떤 지도로 열까요?", color = c.onSurface, fontWeight = FontWeight.Bold, fontSize = 20.sp)
-                Text("다음부터는 바로 열려요. 설정에서 바꿀 수 있어요.", color = c.onSurfaceVariant, fontSize = 14.sp, lineHeight = 20.sp,
+                Text("다음부터는 바로 열려요.\n설정에서 바꿀 수 있어요.", color = c.onSurfaceVariant, fontSize = 14.sp, lineHeight = 20.sp,
                     modifier = Modifier.padding(top = 6.dp, bottom = 18.dp))
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     RouteApp.entries.forEach { a ->
@@ -148,7 +148,7 @@ fun RouteAppSetting() {
     val now = RouteApp.choose(saved, installed)
     InfoCard {
         Text("길찾기 지도 앱", fontWeight = FontWeight.Bold, fontSize = 19.sp)
-        Text("실시간 화면의 길찾기 버튼을 누르면 열려요.", color = c.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
+        Text("길찾기를 누르면 이 앱이 열려요.", color = c.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             RouteApp.entries.forEach { a ->
                 val has = a in installed
