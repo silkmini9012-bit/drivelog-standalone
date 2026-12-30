@@ -88,8 +88,8 @@
   #detail .top button { background:none; border:0; color:var(--text); font-size:22px; padding:0 6px; }
   #mapwrap { flex:none; position:relative; height:68%; min-height:360px; }
   #mapbtns { display:flex; position:absolute; right:10px; bottom:10px; z-index:10; flex-direction:column; align-items:flex-end; gap:8px; }
-  #btnFollow, #btnMe { display:none; }
-  #detail.livemode #btnFollow, #detail.livemode #btnMe { display:block; }
+  #btnFollow, #btnMe, #btnRoute { display:none; }
+  #detail.livemode #btnFollow, #detail.livemode #btnMe, #detail.livemode #btnRoute { display:block; }
   #mapbtns .zoom { display:flex; flex-direction:column; border-radius:12px; overflow:hidden; box-shadow:0 2px 8px rgba(0,0,0,.35); }
   #mapbtns .zoom button { width:48px; height:48px; padding:0; border-radius:0; box-shadow:none; font-size:26px; font-weight:500; line-height:1; touch-action:manipulation; }
   #mapbtns .zoom button + button { border-top:1px solid #d5d8dd; }
@@ -192,7 +192,7 @@
 <div id="detail">
   <div class="top"><button onclick="closeDetail()" aria-label="뒤로">←</button><div><div id="dtitle" style="font-weight:700"></div><div class="sub" id="dsub"></div></div></div>
   <div id="mapwrap"><div id="map"></div>
-    <div id="mapbtns"><div class="zoom"><button onclick="mapZoom(1)" aria-label="지도 확대">+</button><button onclick="mapZoom(-1)" aria-label="지도 축소">−</button></div><button id="btnFollow" onclick="toggleFollow()">🚗 차 따라가기</button><button id="btnMe" onclick="showMe()">📍 내 위치</button></div>
+    <div id="mapbtns"><div class="zoom"><button onclick="mapZoom(1)" aria-label="지도 확대">+</button><button onclick="mapZoom(-1)" aria-label="지도 축소">−</button></div><button id="btnFollow" onclick="toggleFollow()">🚗 차 따라가기</button><button id="btnMe" onclick="showMe()">📍 내 위치</button><button id="btnRoute" onclick="routeToCar()">🧭 차까지 길찾기</button></div>
   </div>
   <div id="legend"><span>🔴 정체</span><div class="bar"></div><span>원활 🟢</span><span id="legend-range" style="margin-left:6px">0 · 30 · 60+ km/h</span></div>
   <div id="replay">
@@ -450,7 +450,7 @@ function stopFollow() { if (follow) toggleFollow(); }
 function startMe() {
   if (meWatch != null || !navigator.geolocation) return;
   meWatch = navigator.geolocation.watchPosition(
-    (p) => { me = { lat: p.coords.latitude, lng: p.coords.longitude }; drawMe(); },
+    (p) => { me = { lat: p.coords.latitude, lng: p.coords.longitude, at: Date.now() }; drawMe(); },
     () => {}, { enableHighAccuracy: true, maximumAge: 5000 });
 }
 function stopMe() {
@@ -468,6 +468,28 @@ function showMe() {
   stopFollow(); startMe();
   if (!me) { document.getElementById('btnMe').textContent = '📍 위치 찾는 중…'; setTimeout(() => { document.getElementById('btnMe').textContent = '📍 내 위치'; if (me) showMe(); }, 3000); return; }
   drawMe(); if (kmap) kmap.setCenter(new kakao.maps.LatLng(me.lat, me.lng));
+}
+
+// 내 위치 → 차의 지금 위치 길찾기. 어느 지도 앱을 열지는 앱(DashboardScreen)이 정한다
+let routeBusy = false;
+function routeToCar() {
+  if (routeBusy) return;
+  const b = document.getElementById('btnRoute'), label = '🧭 차까지 길찾기';
+  const say = (t) => { b.textContent = t; setTimeout(() => { if (!routeBusy) b.textContent = label; }, 3000); };
+  const go = () => {
+    routeBusy = false; b.textContent = label;
+    if (!document.getElementById('detail').classList.contains('livemode')) return;   // 찾는 사이 화면을 닫았으면 열지 않음
+    if (!livePts.length) return say('차 위치가 아직 없어요');
+    const c = livePts[livePts.length - 1];
+    location.href = `drivelog-route://car?slat=${me.lat}&slng=${me.lng}&elat=${c[0]}&elng=${c[1]}`;
+  };
+  if (me && Date.now() - me.at < 60000) return go();
+  if (!navigator.geolocation) return say('내 위치를 못 찾았어요');
+  routeBusy = true; b.textContent = '📍 위치 찾는 중…';
+  navigator.geolocation.getCurrentPosition(
+    (p) => { me = { lat: p.coords.latitude, lng: p.coords.longitude, at: Date.now() }; drawMe(); go(); },
+    () => { routeBusy = false; say('내 위치를 못 찾았어요'); },
+    { enableHighAccuracy: true, maximumAge: 30000, timeout: 10000 });
 }
 
 async function openLive() {

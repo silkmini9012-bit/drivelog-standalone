@@ -514,6 +514,7 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
         }
 
         Spacer(Modifier.height(8.dp))
+        RouteAppSetting()
         if (Prefs.ntfyTopic.isNotBlank()) InfoCard {
             var topic by remember { mutableStateOf(Prefs.ntfyTopic) }
             var saved by remember { mutableStateOf(Prefs.ntfyTopic.isNotBlank()) }

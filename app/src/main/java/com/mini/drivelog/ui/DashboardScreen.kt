@@ -62,6 +62,8 @@ fun DashboardScreen(onOpenSettings: () -> Unit) {
     var inDetail by remember { mutableStateOf(false) }
     // 목록을 내려 볼 때도 설정 버튼이 거리 숫자를 가리지 않게, 맨 위에 있을 때만 보인다
     var atTop by remember { mutableStateOf(true) }
+    // 길찾기: 지도 앱을 아직 안 골랐을 때 물어볼 요청
+    var askRoute by remember { mutableStateOf<RouteReq?>(null) }
     // 실시간 지도에 '내 위치'를 그리려면 폰 위치 권한이 필요 (위치는 이 화면에서만 쓰고 어디에도 보내지 않음)
     val geo = remember { arrayOfNulls<Pair<String, GeolocationPermissions.Callback>>(1) }
     val locLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
@@ -99,6 +101,17 @@ fun DashboardScreen(onOpenSettings: () -> Unit) {
                 override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
                     val u = request.url
                     if (u.host == "appassets.androidplatform.net") return false
+                    if (u.scheme == RouteApp.SCHEME) {
+                        val r = RouteApp.parse(u) ?: return true
+                        val apps = RouteApp.installedApps(context)
+                        val app = RouteApp.choose(com.mini.drivelog.data.Prefs.routeApp, apps)
+                        when {
+                            apps.isEmpty() -> android.widget.Toast.makeText(context, "네이버지도나 카카오맵 앱이 없어서 길찾기를 열 수 없어요", android.widget.Toast.LENGTH_LONG).show()
+                            app == null -> askRoute = r
+                            else -> app.open(context, r)
+                        }
+                        return true
+                    }
                     // 카카오맵 링크는 크롬 대신 카카오맵 앱으로 바로 연다 (앱이 없으면 웹으로)
                     val app = kakaoMapAppUri(u) ?: naverMapAppUri(u)
                     if (app != null) {
@@ -140,6 +153,12 @@ fun DashboardScreen(onOpenSettings: () -> Unit) {
     // 폰 뒤로가기: 상세 화면이면 목록으로 (대시보드가 history로 관리)
     BackHandler(enabled = true) {
         if (webView.canGoBack()) webView.goBack() else (context as? android.app.Activity)?.moveTaskToBack(true)
+    }
+    askRoute?.let { r ->
+        RouteAppDialog(
+            onPick = { a -> com.mini.drivelog.data.Prefs.routeApp = a.id; askRoute = null; a.open(context, r) },
+            onClose = { askRoute = null }
+        )
     }
     Box(Modifier.fillMaxSize()) {
         AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize())

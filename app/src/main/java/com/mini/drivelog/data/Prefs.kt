@@ -182,6 +182,11 @@ object Prefs {
         get() = plain.getString("last_data_sections", "") ?: ""
         set(v) = plain.edit().putString("last_data_sections", v).apply()
 
+    /** 길찾기를 열 지도 앱: naver / kakao, 비어 있으면 아직 안 고름 */
+    var routeApp: String
+        get() = plain.getString("route_app", "") ?: ""
+        set(v) = plain.edit().putString("route_app", v).apply()
+
     /** PC 알림(ntfy) 받기: 주제 이름. 비어 있으면 안 받음 */
     var ntfyTopic: String
         get() = plain.getString("ntfy_topic", "") ?: ""
