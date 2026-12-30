@@ -1132,7 +1132,7 @@ async function renderPark() {
   }
   const { lat, lng } = t.endLoc;
   box.innerHTML = placesDb().length || metaDb().placeTip || trips.length < 3 ? '' :
-    `<div class="card tip"><div><b>집·회사를 등록해 두세요</b><small>등록한 곳에서만 주차 층을 기억해요</small></div><button onclick="placeSheet()">등록</button><button class="x" aria-label="닫기" onclick="setMeta('placeTip'); renderPark()">✕</button></div>`;
+    `<div class="card tip"><div><b>집·회사를 등록해 두세요</b><small>그곳의 주차 층만 기억해요</small></div><button onclick="placeSheet()">등록</button><button class="x" aria-label="닫기" onclick="setMeta('placeTip'); renderPark()">✕</button></div>`;
   const place = placeOf(t.endLoc);
   let g = { floor: null, sure: false }, ready = false;
   const draw = (name) => {

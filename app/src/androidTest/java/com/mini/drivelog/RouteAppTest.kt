@@ -151,7 +151,7 @@ class RouteAppTest {
                 tap("내 장소"); find("자주 세운 곳"); shot("places")
                 js("document.querySelector('.shrow u').closest('button').click(); 1"); find("어떤 장소인가요?")
                 js("nameSheet(); 1"); Thread.sleep(600)
-                tap("예: 부모님 댁"); Thread.sleep(1500); shot("keyboard"); sh("input text office"); sh("input keyevent 4")
+                nodes().last { it.className?.contains("EditText") == true }.let { n -> val r = Rect(); n.getBoundsInScreen(r); sh("input tap ${r.centerX()} ${r.centerY()}") }; Thread.sleep(2500); shot("keyboard"); sh("input text office"); sh("input keyevent 4")
                 js("document.querySelector('.shgo').click(); 1"); find("office")
                 sh("input keyevent 4")
                 until("등록한 곳이면 물어봄", "(document.querySelector('#sheet h3')||{}).innerText === 'office · 몇 층에 세웠나요?'"); shot("ask")
