@@ -64,9 +64,34 @@ object LocalDashboardApi {
             .put("whPerKm", if (energy != null && dist >= 0.5) (energy * 1000 / dist).roundToInt() else JSONObject.NULL)
     }
 
+    /**
+     * 같은 자리가 겹쳐 기록된 점을 없앤다.
+     * 차는 위치와 속도를 따로 보내서, 속도만 왔을 때 직전 위치가 한 번 더 기록된다. 그대로 재생하면
+     * '5초 멈춤 → 5초에 두 배로 건너뜀'이 반복돼 뚝뚝 끊겨 보인다 (12/30 사용자 영상).
+     * 25초 넘게 같은 자리면 진짜 정차이므로, 다시 움직이기 10초 전까지 서 있던 것으로 남긴다.
+     */
+    internal fun withoutRepeats(all: List<Position>): List<Position> {
+        val out = ArrayList<Position>(all.size)
+        var i = 0
+        while (i < all.size) {
+            val a = all[i]
+            var j = i
+            while (j + 1 < all.size && all[j + 1].lat == a.lat && all[j + 1].lng == a.lng) j++
+            out += a
+            val next = all.getOrNull(j + 1)
+            if (next == null) {
+                if (j > i) out += all[j] // 마지막 자리: 끝난 시각과 지금 속도를 살린다
+            } else if (next.timestampMs - a.timestampMs >= 25_000L) {
+                out += a.copy(timestampMs = next.timestampMs - 10_000L, speedKmh = 0.0)
+            }
+            i = j + 1
+        }
+        return out
+    }
+
     private fun points(db: DriveDb, driveId: Long): JSONArray {
         val arr = JSONArray()
-        for (p in db.positionsForDrive(driveId)) {
+        for (p in withoutRepeats(db.positionsForDrive(driveId))) {
             arr.put(JSONArray().put(p.timestampMs).put(p.lat).put(p.lng).put(p.speedKmh.roundToInt()))
         }
         return arr

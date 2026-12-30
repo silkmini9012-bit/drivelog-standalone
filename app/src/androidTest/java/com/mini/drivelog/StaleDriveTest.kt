@@ -50,4 +50,26 @@ class StaleDriveTest {
         assertEquals(2.22, db.getDrive(old)!!.distanceKm!!, 0.05)
         Prefs.currentDriveId = -1L; db.writableDatabase.delete("drives", "id=?", arrayOf(live.toString()))
     }
+
+    /** 12/30 영상: 위치·속도가 따로 와서 같은 자리가 두 번씩 기록 → 재생이 멈췄다 건너뛰기를 반복 */
+    @Test fun replayMovesEvenlyWithoutRepeatedPoints() {
+        Prefs.init(ctx); val db = DriveDb.get(ctx)
+        val t0 = System.currentTimeMillis() - 40 * 24 * 3600_000L
+        val id = db.writableDatabase.insert("drives", null, ContentValues().apply {
+            put("start_at", t0); put("end_at", t0 + 200_000L); put("start_odometer_km", 1.0); put("start_battery", 50)
+        })
+        fun add(sec: Int, step: Int, v: Double) = db.writableDatabase.insert("positions", null, ContentValues().apply {
+            put("drive_id", id); put("ts", t0 + sec * 1000L); put("lat", 37.60 + step * 0.001); put("lng", 127.13); put("speed_kmh", v)
+        })
+        for (k in 0..5) { add(k * 10, k, 40.0); add(k * 10 + 5, k, 40.0) }      // 10초마다 이동 + 5초 뒤 속도만
+        for (sec in listOf(85, 115)) add(sec, 5, 0.0)                           // 신호 대기 (30초마다 다시 알림)
+        for (k in 6..8) { add(120 + (k - 6) * 10, k, 40.0); add(125 + (k - 6) * 10, k, 40.0) }
+        val pts = org.json.JSONObject(LocalDashboardApi.handle(ctx, "trips/" + LocalDashboardApi.tripId(t0))!!).getJSONArray("points")
+        val moves = (1 until pts.length()).map { i ->
+            val a = pts.getJSONArray(i - 1); val b = pts.getJSONArray(i)
+            Triple((b.getLong(0) - a.getLong(0)) / 1000, Math.round((b.getDouble(1) - a.getDouble(1)) * 1000).toInt(), i)
+        }.map { it.first to it.second }
+        assertEquals(List(5) { 10L to 1 } + listOf(60L to 0) + List(3) { 10L to 1 } + listOf(5L to 0), moves)
+        db.writableDatabase.delete("drives", "id=?", arrayOf(id.toString()))
+    }
 }
