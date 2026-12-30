@@ -150,22 +150,37 @@
   .park .floors button.guess { border:1px dashed var(--accent); color:var(--accent); }
   .park .hint { font-size:12px; color:var(--sub); margin-top:8px; }
   .park .go { text-decoration:none; background:var(--card); border:1px solid var(--line); color:var(--text); border-radius:8px; padding:6px 10px; font-size:13px; white-space:nowrap; }
-  .placebtn { display:block; width:100%; margin-top:14px; padding:12px; border-radius:10px; border:1px dashed var(--accent); background:transparent; color:var(--accent); font-size:14px; font-weight:600; }
-  #floorAsk { position:fixed; inset:0; z-index:3000; background:rgba(0,0,0,.55); display:flex; align-items:flex-end; justify-content:center; }
-  #floorAsk .fa-card { width:100%; max-width:520px; background:var(--card); border-radius:18px 18px 0 0; padding:20px 18px 26px; box-shadow:0 -6px 24px rgba(0,0,0,.4); }
-  #floorAsk .fa-tag { display:inline-block; font-size:12px; color:var(--accent); border:1px solid var(--accent); border-radius:99px; padding:2px 8px; }
-  #floorAsk h3 { margin:10px 0 4px; font-size:19px; }
-  #floorAsk .fa-main { display:flex; gap:8px; margin-top:16px; }
-  #floorAsk .fa-main button { flex:1; padding:18px 0; font-size:18px; font-weight:700; border-radius:12px; border:0; background:var(--accent); color:#fff; }
-  #floorAsk .fa-more { display:flex; gap:6px; margin-top:10px; }
-  #floorAsk .fa-more button { flex:1; padding:9px 0; font-size:13px; border-radius:10px; border:1px solid var(--line); background:transparent; color:var(--sub); }
+  .placebtn { display:flex; align-items:center; justify-content:center; gap:7px; width:100%; margin-top:10px; padding:12px; border-radius:12px; border:1px solid var(--line); background:var(--card); color:var(--text); font-size:14px; font-weight:600; font-family:inherit; }
+  .hbtn { display:flex; gap:2px; margin-right:-8px; }
+  .hbtn button { width:40px; height:40px; display:flex; align-items:center; justify-content:center; border:0; background:none; color:var(--sub); border-radius:12px; }
+  .hbtn svg, .placebtn svg, .shrow svg { width:21px; height:21px; fill:none; stroke:currentColor; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; flex:none; }
+  .tip { display:flex; align-items:center; gap:8px; margin-bottom:12px; }
+  .tip > div { flex:1; min-width:0; } .tip b { display:block; font-size:14px; } .tip small { color:var(--sub); font-size:12.5px; }
+  .tip button { border:0; border-radius:10px; background:var(--accent); color:#fff; font:600 14px/1 sans-serif; font-family:inherit; padding:11px 15px; } .tip .x { background:none; color:var(--sub); padding:11px 6px; }
+  #sheet { position:fixed; inset:0; z-index:3000; background:rgba(0,0,0,.6); display:flex; align-items:flex-end; justify-content:center; }
+  #sheet .sh { width:100%; max-width:520px; max-height:86%; overflow-y:auto; background:var(--card); border-radius:22px 22px 0 0; padding:22px 18px 16px; }
+  #sheet h3 { margin:0; font-size:19px; letter-spacing:-.3px; } #sheet p { margin:5px 0 16px; color:var(--sub); font-size:13.5px; }
+  #sheet h4 { margin:18px 2px 8px; font-size:13px; font-weight:600; color:var(--sub); }
+  #sheet button, #sheet input { font-family:inherit; }
+  .shrow { display:flex; align-items:center; gap:12px; width:100%; min-height:62px; margin-bottom:8px; padding:9px 14px; border:0; border-radius:14px; background:var(--line); color:var(--text); text-align:left; }
+  .shrow i { display:flex; width:36px; height:36px; align-items:center; justify-content:center; border-radius:11px; background:var(--card); flex:none; }
+  .shrow .t { flex:1; min-width:0; } .shrow b { display:block; font-size:15.5px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .shrow small { display:block; font-size:12.5px; color:var(--sub); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .shrow em { font-style:normal; font-size:18px; color:var(--sub); flex:none; } .shrow u { text-decoration:none; font-size:13.5px; font-weight:700; color:#fff; background:var(--accent); border-radius:9px; padding:7px 12px; }
+  .shempty { padding:16px; border-radius:14px; border:1px dashed var(--line); text-align:center; color:var(--sub); font-size:14px; }
+  .shclose, .shdel { display:block; width:100%; margin-top:4px; padding:14px; border:0; background:none; color:var(--sub); font-size:15px; font-weight:600; } .shdel { color:#ff6b6b; margin-top:8px; }
+  .shgo { width:100%; height:50px; margin-top:10px; border:0; border-radius:14px; background:var(--accent); color:#fff; font-size:16px; font-weight:700; }
+  #sheet input { width:100%; height:50px; padding:0 14px; border:1px solid var(--line); border-radius:14px; background:var(--bg); color:var(--text); font-size:16px; outline:none; } #sheet input:focus { border-color:var(--accent); }
+  .fls { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+  .fls button { height:54px; border:0; border-radius:14px; background:var(--line); color:var(--text); font-size:15.5px; font-weight:600; } .fls button.on { background:var(--accent); color:#fff; }
+  .flin { display:flex; gap:8px; margin-top:8px; } #sheet .flin input { height:46px; font-size:14px; } .flin button { flex:none; padding:0 18px; border:0; border-radius:14px; background:var(--line); color:var(--text); font-size:14.5px; font-weight:600; }
   .lbl { background:#fff; color:#111; border-radius:6px; padding:2px 6px; font-size:12px; font-weight:700; box-shadow:0 1px 4px rgba(0,0,0,.3); }
 </style>
 </head>
 <body>
 <header>
   <div><h1 id="title">주행 기록</h1><div class="sub" id="carsub"></div></div>
-  <button onclick="load()" style="background:none;border:0;color:var(--sub);font-size:20px" title="새로고침">⟳</button>
+  <div class="hbtn"><button onclick="placeSheet()" aria-label="내 장소"><svg viewBox="0 0 24 24"><path d="M12 21s7-6.2 7-11.5a7 7 0 0 0-14 0C5 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/></svg></button><button onclick="load()" aria-label="새로고침"><svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.5-5.8M20 4v4.5h-4.5"/></svg></button></div>
 </header>
 <main>
   <div class="tabs">
@@ -284,7 +299,7 @@ async function load() {
     fetch('api/current').then(r => r.json()).catch(() => null),
     fetch('api/settings').then(r => r.json()).catch(() => ({})),
   ]);
-  trips = t || [];
+  trips = t || []; smp = {};
   kakaoKey = s.kakaoJsKey || '';
   document.getElementById('title').textContent = `${s.carName || '내 테슬라'} 주행 기록`;
   document.getElementById('carsub').textContent = s.vin ? `VIN ${s.vin}` : '';
@@ -295,7 +310,6 @@ async function load() {
     const c = await fetch('api/current').then(r => r.json()).catch(() => undefined);
     if (c === null || (c && !c.start)) { clearInterval(load.poll); load(); }
   }, 20000);
-  try { autoPlaces(); } catch {}
   renderPark();
   render();
   const m = location.hash.match(/trip=(\d{8}-\d{6})/);
@@ -419,7 +433,7 @@ function daysHtml(l) {
     if (!on) { h += '</div>'; return; }
     h += '<div class="lrows">';
     ts.forEach(t => {
-      const fl = floorOf(t), still = !(t.distanceKm >= 0.1);
+      const fl = floorTag(judgeFloor(t)), still = !(t.distanceKm >= 0.1);
       const info = still ? '거의 안 움직임' : [dur(t.durationMin), `${t.avgSpeedKmh}km/h`, t.batteryUsed != null ? `🔋${t.batteryUsed}%` : '', t.whPerKm > 0 ? `⚡${t.whPerKm}` : ''].filter(Boolean).join(' · ');
       h += `<div class="lrow${still ? ' still' : ''}" onclick="openDetail('${t.id}')"><div class="a"><div class="tm">${hm(t.start)} → ${hm(t.end)}${fl ? `<span class="pk">🅿️ ${fl}</span>` : ''}</div><div class="sub">${info}</div></div><div class="km">${(t.distanceKm || 0).toFixed(1)}<small>km</small></div></div>`;
     });
@@ -593,14 +607,16 @@ async function openDetail(id) {
   ];
   const place = placeOf(t.endLoc);
   if (place) {
-    const laps = lapsOf(t.points, place);
-    { const c = ls('lapCache', {}); if (laps != null) { c[`${t.id}@${place.id}`] = laps; lsSet('lapCache', c); } }
+    const laps = lapsOf(t.points, place); setLaps(t, place, laps);
+    await learnPlace(place);
     window._fixT = { t, place, laps };
-    rows.splice(5, 0, ['주차 층', `${floorName(floorOf(t, place)) || '모름'}${laps != null ? ` · 램프 ${laps}바퀴` : ''} <a href="#" onclick="event.preventDefault(); askFloor(_fixT.t, _fixT.place, _fixT.laps, true)">고치기</a>`]);
+    const g = judgeFloor(t, place);
+    rows.splice(5, 0, ['주차 층', `${g.floor ? floorName(g.floor) + (g.sure ? '' : ' (추정)') : '아직 몰라요'} <a href="#" onclick="event.preventDefault(); askFloor(_fixT.t, _fixT.place, _fixT.laps, true)">${g.floor ? '고치기' : '알려주기'}</a>`]);
   }
   document.getElementById('dinfo').innerHTML = rows.map(r => `<div class="row"><span>${r[0]}</span><span>${r[1]}</span></div>`).join('')
     + `<button class="daybtn" onclick="openDay('${dayKey(t.start)}')">📅 이 날 전체 경로 재생</button>`
-    + (t.endLoc ? `<button class="placebtn" onclick="togglePlace(${t.endLoc.lat},${t.endLoc.lng}, addrCache['${t.endLoc.lat.toFixed(4)},${t.endLoc.lng.toFixed(4)}'] || '')">${place ? '🅿️ 이 주차장 층 기록 끄기' : '🅿️ 이 주차 위치를 층 기록 장소로 지정'}</button>` : '');
+    + (t.endLoc ? (place ? `<button class="placebtn" onclick="editPlace('${place.id}')">${PTYPE[place.type].icon}${esc(placeLabel(place))} 장소 설정</button>`
+      : `<button class="placebtn" onclick="addPlaceAt(${t.endLoc.lat},${t.endLoc.lng})">${PIN}도착한 곳을 내 장소로 등록</button>`) : '');
   const pts = t.points.map(p => [p[1], p[2]]);
   const s0 = t.startLoc || (pts[0] && { lat: pts[0][0], lng: pts[0][1] });
   const e0 = t.endLoc || (pts.length && { lat: pts[pts.length-1][0], lng: pts[pts.length-1][1] });
@@ -845,31 +861,33 @@ function renderMonths() {
 }
 
 // ── 현재 주차 위치 + 층 ──
-// 테슬라는 고도/층 정보를 안 줘서, '층 기록 장소'로 지정한 주차장에서만 램프를 몇 바퀴 돌았는지로 층을 판단함.
-// 바퀴 수 → 층 대응표는 내가 알려준 답으로 쌓이고, 처음 보는 바퀴 수면 주차 후 한 번 물어봄. (모두 이 폰에 저장)
-const FLOORS = ['B4', 'B3', 'B2', 'B1', '1F', '지상'];
-const ZONE_M = 100, PLACE_M = 80, LAP_TOL = 0.4, LAP_GAP = 0.25;
+// 층은 내가 등록한 장소(집·회사·즐겨찾기)에서만 다룬다. 등록 안 한 곳은 주소만 보여준다.
+// 테슬라가 층을 안 알려줘서, 주차장에서 돈 바퀴 수를 '그 장소에서 내가 답한 기록'하고만 비교한다.
+// 같은 바퀴 수에 같은 답이 2번 이상이면 자동, 1번이면 '?'를 붙여 확인, 없거나 섞이면 물어본다. (모두 이 폰에 저장)
+const FLOORS = ['B1', 'B2', 'B3', 'B4', '1F', '지상'];
+const ZONE_M = 100, PLACE_M = 80, LAP_NEAR = 0.35;
 let carVin = '', driving = false, addrCache = {};
-const floorName = (f) => !f ? '' : f === '지상' ? '지상' : f.startsWith('B') ? `지하 ${f.slice(1)}층` : `${parseInt(f)}층`;
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const floorName = (f) => !f ? '' : /^B\d+$/.test(f) ? `지하 ${f.slice(1)}층` : /^\d+F$/.test(f) ? `${parseInt(f)}층` : esc(f);
 const ls = (k, d) => { try { return JSON.parse(localStorage.getItem(k) || JSON.stringify(d)); } catch { return d; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} };
-function floorsDb() { return ls('floorsV2', {}); }                 // 내가 직접 알려준 층만 (자동 판단은 저장 안 하고 매번 계산)
-function placesDb() { return ls('parkPlaces', []); }                 // [{id, lat, lng, name}]
-function samplesDb() { return ls('lapSamplesV2', {}); }              // {placeId: [{trip, laps, floor}]}
-function metaDb() { return ls('floorMeta', {}); }
-function autoPlaces() {
-  const pl = placesDb(), meta = metaDb();
-  const ends = trips.filter(t => t.endLoc).map(t => t.endLoc);
-  for (const e of ends) {
-    if (pl.some(x => mDist(x, e) <= PLACE_M)) continue;
-    const near = ends.filter(o => mDist(o, e) <= PLACE_M);
-    if (near.length < 3) continue;
-    const lat = near.reduce((a, o) => a + o.lat, 0) / near.length, lng = near.reduce((a, o) => a + o.lng, 0) / near.length;
-    if (meta['off:' + lat.toFixed(3) + ',' + lng.toFixed(3)]) continue;   // 내가 끈 곳은 다시 안 켬
-    pl.push({ id: `p${Date.now()}${pl.length}`, lat, lng, name: '' });
-  }
-  lsSet('parkPlaces', pl);
+const svg = (p) => `<svg viewBox="0 0 24 24">${p}</svg>`;
+const PTYPE = {
+  home: { label: '집', icon: svg('<path d="M4 11l8-7 8 7M6 9.5V20h12V9.5M10 20v-5h4v5"/>') },
+  work: { label: '회사', icon: svg('<path d="M5 20V5a1 1 0 0 1 1-1h8a1 1 0 0 1 1 1v15M15 10h3a1 1 0 0 1 1 1v9M3 20h18M8.5 8h3M8.5 12h3M8.5 16h3"/>') },
+  fav: { label: '즐겨찾기', icon: svg('<path d="M12 4l2.5 5.1 5.6.8-4 4 .9 5.6-5-2.7-5 2.7.9-5.6-4-4 5.6-.8z"/>') },
+};
+const PIN = svg('<path d="M12 21s7-6.2 7-11.5a7 7 0 0 0-14 0C5 14.8 12 21 12 21z"/><circle cx="12" cy="9.5" r="2.5"/>');
+function floorsDb() { return ls('floorsV2', {}); }                 // {주행: 층} 내가 직접 답한 것만
+function placesDb() {                                                // [{id, type, name, addr, lat, lng}]
+  if (localStorage.getItem('placesV3') == null)                      // 예전에 앱이 자동으로 지정한 곳(이름 없음)은 버리고, 직접 지정한 곳만 이어받음
+    lsSet('placesV3', ls('parkPlaces', []).filter(p => p.name).map(p => ({ ...p, type: 'fav', addr: p.name })));
+  return ls('placesV3', []);
 }
+function savePlaces(pl) { lsSet('placesV3', pl); smp = {}; }
+function metaDb() { return ls('floorMeta', {}); }
+function setMeta(k) { const m = metaDb(); m[k] = 1; lsSet('floorMeta', m); }
+const placeLabel = (p) => p.type === 'fav' ? (p.name || '즐겨찾기') : PTYPE[p.type].label;
 function lastParked() {
   if (!trips.length) return null;
   return trips.reduce((a, t) => (t.end > a.end ? t : a), trips[0]);
@@ -879,119 +897,191 @@ function geoM(a0, a1, b0, b1) {   // 거리(m), 상한 없음
   return 2 * R * Math.asin(Math.sqrt(Math.sin(dLat/2)**2 + Math.cos(r(a0)) * Math.cos(r(b0)) * Math.sin(dLng/2)**2));
 }
 const mDist = (a, b) => geoM(a.lat, a.lng, b.lat, b.lng);
-function placeOf(loc) { return loc ? placesDb().find(pl => mDist(pl, loc) <= PLACE_M) || null : null; }
-// 주차장 반경 안에 마지막으로 들어온 뒤부터 주차까지, 한 방향으로 돈 각도 합 ÷ 360
+function placeOf(loc) {   // 겹치면 더 가까운 장소
+  if (!loc) return null;
+  let best = null, bd = PLACE_M;
+  for (const p of placesDb()) { const d = mDist(p, loc); if (d <= bd) { bd = d; best = p; } }
+  return best;
+}
+// 주차장 반경 안에 마지막으로 들어온 뒤부터 주차까지, 한 방향으로 돈 각도 합 ÷ 360. 움직인 점이 너무 적으면 못 잰 것(null)
 function lapsOf(points, center) {
   if (!points || points.length < 3) return null;
-  const c = [0, center.lat, center.lng];
   let i = points.length - 1;
-  while (i > 0 && geoM(points[i-1][1], points[i-1][2], c[1], c[2]) <= ZONE_M) i--;
-  let tot = 0, pb = null;
+  while (i > 0 && geoM(points[i-1][1], points[i-1][2], center.lat, center.lng) <= ZONE_M) i--;
+  let tot = 0, pb = null, n = 0;
   for (let k = i + 1; k < points.length; k++) {
     const a = points[k-1], b = points[k];
     if (geoM(a[1], a[2], b[1], b[2]) <= 3) continue;
-    const br = bearing(a, b);
+    const br = bearing(a, b); n++;
     if (pb != null) tot += ((br - pb) % 360 + 540) % 360 - 180;
     pb = br;
   }
-  return Math.round(Math.abs(tot) / 36) / 10;
+  return n < 4 ? null : Math.round(Math.abs(tot) / 3.6) / 100;
 }
+let lapMem = null, smp = {};
+const lapC = () => lapMem || (lapMem = ls('lapCache3', {}));       // 못 잰 주행은 false로 적어 다시 안 읽음
+function setLaps(t, place, v) { lapC()[`${t.id}@${place.id}`] = v == null ? false : v; lsSet('lapCache3', lapC()); smp = {}; }
 async function tripLaps(t, place) {
-  const cache = ls('lapCache', {});
-  const key = `${t.id}@${place.id}`;
-  if (cache[key] != null) return cache[key];
+  const hit = lapC()[`${t.id}@${place.id}`];
+  if (hit !== undefined) return hit === false ? null : hit;
   const full = t.points ? t : await fetch(`api/trips/${t.id}`).then(r => r.ok ? r.json() : null).catch(() => null);
-  const v = full && lapsOf(full.points, place);
-  if (v != null) { cache[key] = v; lsSet('lapCache', cache); }
+  if (!full) return null;
+  const v = lapsOf(full.points, place); setLaps(t, place, v);
   return v;
 }
-// 바퀴 수 → 층: 층마다 '대표 바퀴 수'를 두고 가장 가까운 층으로 판단 (깊을수록 많이 돔).
-// 기본값은 집 주차장 기록(지하1층 ≈1.4바퀴, 지하2층 ≈2.4, 지하3층 ≈3.4)에서 잡았고, 내가 알려준 답이 쌓이면 그 층의 중앙값으로 바뀜.
-const LAP_DEFAULT = { B1: 1.45, B2: 2.4, B3: 3.35, B4: 4.3 };
-function lapCenters(placeId) {
-  const sm = samplesDb()[placeId] || [], c = { ...LAP_DEFAULT };
-  const by = {}; sm.forEach(x => (by[x.floor] ||= []).push(x.laps));
-  Object.entries(by).forEach(([f, arr]) => { arr.sort((a, b) => a - b); c[f] = arr[Math.floor(arr.length / 2)]; });
-  return c;
+// 이 장소에서 내가 답한 기록들
+function samplesOf(place) {
+  if (smp[place.id]) return smp[place.id];
+  const db = floorsDb();
+  return smp[place.id] = trips.filter(t => db[t.id] && placeOf(t.endLoc)?.id === place.id)
+    .map(t => ({ id: t.id, floor: db[t.id], laps: lapC()[`${t.id}@${place.id}`] }));
 }
-// 반환: { floor, sure } — 경계 근처(±0.15바퀴)면 sure=false → 물어봄
-function floorFromLaps(placeId, laps) {
-  if (laps == null) return { floor: null, sure: false };
-  const r = Object.entries(lapCenters(placeId)).filter(([f]) => f.startsWith('B')).map(([f, c]) => [f, Math.abs(c - laps)]).sort((a, b) => a[1] - b[1]);
-  if (laps < 0.9 || r[0][1] > 0.8) return { floor: null, sure: false };          // 거의 안 돎 → 지상이거나 판단 불가
-  const margin = r[1] ? r[1][1] - r[0][1] : 1;
-  return { floor: r[0][0], sure: margin > 0.3 };
-}
+async function learnPlace(place) { for (const x of samplesOf(place)) await tripLaps({ id: x.id }, place); }
 // 같은 주차장 안에서 차만 옮긴 경우(출발도 주차장 안, 이동 150m 미만) → 직전 층 그대로
 function shortRepark(t, place) {
   return t.startLoc && mDist(t.startLoc, place) <= ZONE_M && (t.distanceKm || 0) < 0.15;
 }
-function prevFloorAt(t, place, depth = 0) {
-  const before = trips.filter(o => o.end < t.start && o.endLoc && mDist(o.endLoc, place) <= PLACE_M).sort((a, b) => b.end - a.end)[0];
-  return before ? floorOf(before, place, depth) : null;
+// 한 주행의 층 → { floor, sure }. 내가 답한 것 > 차만 옮김(직전 층) > 바퀴 수 비교
+function judgeFloor(t, place = placeOf(t.endLoc), depth = 0) {
+  const none = { floor: null, sure: false };
+  if (!place) return none;
+  const mine = floorsDb()[t.id]; if (mine) return { floor: mine, sure: true };
+  if (depth < 5 && shortRepark(t, place)) {
+    const before = trips.filter(o => o.end < t.start && o.endLoc && placeOf(o.endLoc)?.id === place.id).sort((a, b) => b.end - a.end)[0];
+    if (before) { const p = judgeFloor(before, place, depth + 1); if (p.floor) return p; }
+  }
+  const laps = lapC()[`${t.id}@${place.id}`];
+  if (typeof laps !== 'number') return none;
+  const by = {}; let n = 0;
+  samplesOf(place).forEach(x => { if (typeof x.laps === 'number' && Math.abs(x.laps - laps) <= LAP_NEAR + 1e-9) { by[x.floor] = (by[x.floor] || 0) + 1; n++; } });
+  const top = Object.entries(by).sort((a, b) => b[1] - a[1])[0];
+  if (!top) return none;
+  if (top[1] === n) return { floor: top[0], sure: n >= 2 };
+  return n >= 4 && top[1] / n >= 0.75 ? { floor: top[0], sure: false } : none;   // 같은 바퀴 수에 답이 섞인 곳 → 물어봄
 }
-// 목록에 🅿️층을 띄우려고, 지정 장소에 세운 최근 주행들의 바퀴 수를 미리 계산해 둠
+const floorTag = (r) => r.floor ? esc(r.floor) + (r.sure ? '' : '?') : '';
+// 목록에 층을 띄우려고, 등록한 장소에 세운 최근 주행들의 바퀴 수를 미리 계산해 둠
 async function warmLaps() {
-  if (warmLaps.busy) return; warmLaps.busy = true;
+  if (warmLaps.busy || !placesDb().length) return; warmLaps.busy = true;
   let changed = false;
   try {
-    const cache = ls('lapCache', {});
+    for (const p of placesDb()) await learnPlace(p);
     for (const t of [...trips].sort((a, b) => b.end - a.end).slice(0, 80)) {
       const place = placeOf(t.endLoc);
-      if (place && cache[`${t.id}@${place.id}`] == null) { await tripLaps(t, place); changed = true; }
+      if (place && lapC()[`${t.id}@${place.id}`] === undefined) { await tripLaps(t, place); changed = true; }
     }
   } finally { warmLaps.busy = false; }
   if (changed) renderList(periodTrips());
 }
-// 한 주행의 층: 내가 알려준 답 > 차만 옮김(직전 층) > 바퀴 수 판단. 바퀴 수는 캐시된 값만 사용(동기)
-function floorOf(t, place = placeOf(t.endLoc), depth = 0) {
-  if (!place) return null;
-  const mine = floorsDb()[t.id]; if (mine) return mine;
-  if (depth < 5 && shortRepark(t, place)) return prevFloorAt(t, place, depth + 1);
-  const laps = ls('lapCache', {})[`${t.id}@${place.id}`];
-  const r = floorFromLaps(place.id, laps);
-  return r.floor;
-}
-function saveAnswer(t, place, laps, f) {
-  const db = floorsDb(); db[t.id] = f; lsSet('floorsV2', db);
-  const sm = samplesDb(); const arr = (sm[place.id] || []).filter(x => x.trip !== t.id);
-  if (laps != null) arr.push({ trip: t.id, laps, floor: f });
-  sm[place.id] = arr; lsSet('lapSamplesV2', sm);
-}
-function togglePlace(lat, lng, name) {
-  const pl = placesDb(), hit = pl.find(x => mDist(x, { lat, lng }) <= PLACE_M);
-  if (hit) {
-    if (!confirm(`'${hit.name || '이 장소'}'의 층 기록을 끌까요? (지금까지 배운 바퀴 수 기록은 남아 있어요)`)) return;
-    lsSet('parkPlaces', pl.filter(x => x !== hit));
-    const m = metaDb(); m['off:' + hit.lat.toFixed(3) + ',' + hit.lng.toFixed(3)] = 1; lsSet('floorMeta', m);
-  } else {
-    pl.push({ id: `p${Date.now()}`, lat, lng, name: name || '' }); lsSet('parkPlaces', pl);
+
+// ── 아래에서 올라오는 창 (뒤로가기로 닫힘) ──
+function openSheet(html) {
+  let el = document.getElementById('sheet');
+  if (!el) {
+    el = document.createElement('div'); el.id = 'sheet';
+    el.onclick = (e) => { if (e.target === el) closeSheet(); };
+    document.body.appendChild(el);
+    if (!history.state) history.replaceState({ list: true }, '', location.pathname);
+    history.pushState({ sheet: true }, '', '#sheet');
   }
-  closeDetail(); renderPark();
+  el.innerHTML = `<div class="sh" role="dialog">${html}</div>`;
+}
+function closeSheet() { if (history.state && history.state.sheet) history.back(); else dropSheet(); }   // popstate에서 dropSheet
+function dropSheet() {
+  const el = document.getElementById('sheet'); if (!el) return;
+  el.remove();
+  if (ask) { setMeta('skip:' + ask.t.id); ask = null; }                // 답 없이 닫으면 이 주차는 다시 안 물어봄
+  renderPark(); renderList(periodTrips());
+}
+const shRow = (icon, title, sub, end, click) =>
+  `<button class="shrow" onclick="${click}"><i>${icon}</i><span class="t"><b>${title}</b><small>${sub}</small></span><em>${end}</em></button>`;
+
+// 내 장소 관리
+let sug = [];
+function visitsOf(p) { return trips.filter(t => placeOf(t.endLoc)?.id === p.id).length; }
+function suggestPlaces() {   // 아직 등록 안 한 곳: 지금 세운 곳 + 2번 이상 세운 곳. 보여주기만 하고 저절로 등록하지 않음
+  const ends = [...trips].sort((a, b) => b.end - a.end).filter(t => t.endLoc && !placeOf(t.endLoc)).map(t => t.endLoc);
+  const last = lastParked(), now = last && last.endLoc && !placeOf(last.endLoc) ? last.endLoc : null, out = [], used = new Set();
+  ends.forEach((e, i) => {
+    if (used.has(i)) return;
+    const g = []; ends.forEach((o, j) => { if (!used.has(j) && mDist(o, e) <= PLACE_M) { used.add(j); g.push(o); } });
+    const avg = (k) => g.reduce((a, o) => a + o[k], 0) / g.length;
+    out.push({ lat: avg('lat'), lng: avg('lng'), n: g.length, now: !!now && g.includes(now) });
+  });
+  return out.filter(x => x.now || x.n >= 2).sort((a, b) => b.now - a.now || b.n - a.n).slice(0, 6);
+}
+function placeSheet() {
+  const mine = placesDb(), order = { home: 0, work: 1, fav: 2 };
+  sug = suggestPlaces();
+  openSheet(`<h3>내 장소</h3><p>여기 등록한 곳에서만 주차 층을 기억해요.</p>
+    ${mine.length ? mine.sort((a, b) => order[a.type] - order[b.type]).map(p => shRow(PTYPE[p.type].icon, esc(placeLabel(p)),
+      `${p.type !== 'fav' && p.addr ? esc(p.addr) + ' · ' : ''}층 기록 ${samplesOf(p).length}개`, '›', `editPlace('${p.id}')`)).join('') : '<div class="shempty">아직 등록한 곳이 없어요</div>'}
+    ${sug.length ? `<h4>자주 세운 곳에서 고르기</h4>` + sug.map((x, i) => shRow(PIN, `<span id="sg${i}">주소 찾는 중…</span>`,
+      `${x.now ? '지금 세운 곳 · ' : ''}${x.n}번 세움`, '<u>등록</u>', `pickPlace(${i})`)).join('') : ''}
+    <button class="shclose" onclick="closeSheet()">닫기</button>`);
+  sug.forEach(async (x, i) => { x.name = await placeName(x.lat, x.lng) || ''; const e = document.getElementById('sg' + i); if (e) e.textContent = x.name || `${x.lat.toFixed(5)}, ${x.lng.toFixed(5)}`; });
+}
+let edit = null;   // { id?, lat, lng, addr, type?, name?, from }
+function pickPlace(i) { const x = sug[i]; edit = { lat: x.lat, lng: x.lng, addr: x.name || '', list: true }; typeSheet(); }
+async function addPlaceAt(lat, lng) { edit = { lat, lng, addr: '' }; typeSheet(); const e = edit; e.addr = await placeName(lat, lng) || ''; if (edit === e && !e.naming && document.getElementById('sheet')) typeSheet(); }
+function editPlace(id) { const p = placesDb().find(x => x.id === id); if (!p) return; edit = { ...p, list: location.hash === '#sheet' }; typeSheet(); }
+function typeSheet() {
+  const other = (k) => k !== 'fav' && placesDb().find(p => p.type === k && p.id !== edit.id);
+  const n = edit.id ? samplesOf(edit).length : 0;
+  openSheet(`<h3>${edit.id ? esc(placeLabel(edit)) : '어떤 장소인가요?'}</h3><p>${esc(edit.addr) || '선택한 위치'}${edit.id ? ` · ${visitsOf(edit)}번 세움 · 층 기록 ${n}개` : ''}</p>
+    ${Object.entries(PTYPE).map(([k, v]) => { const o = other(k);
+      return shRow(v.icon, v.label, k === 'fav' ? '이름을 직접 정해요' : o ? `지금 등록된 ${v.label}은 즐겨찾기로 옮겨져요` : `${v.label} 주차장`, edit.type === k ? '✓' : '›', k === 'fav' ? 'nameSheet()' : `savePlace('${k}')`); }).join('')}
+    ${edit.id ? '<button class="shdel" onclick="delPlace(this)">이 장소 지우기</button>' : ''}
+    <button class="shclose" onclick="edit.list ? placeSheet() : closeSheet()">${edit.list ? '뒤로' : '취소'}</button>`);
+}
+function nameSheet() {
+  edit.naming = true;
+  openSheet(`<h3>즐겨찾기 이름</h3><p>${esc(edit.addr) || '선택한 위치'}</p>
+    <input id="plName" maxlength="20" placeholder="예: 부모님 댁" value="${esc(edit.type === 'fav' ? edit.name : '')}">
+    <button class="shgo" onclick="savePlace('fav', document.getElementById('plName').value)">저장</button>
+    <button class="shclose" onclick="edit.naming = false; typeSheet()">뒤로</button>`);
+}
+function savePlace(type, name) {
+  const pl = placesDb();
+  if (type !== 'fav') pl.forEach(p => { if (p.type === type && p.id !== edit.id) { p.type = 'fav'; p.name = p.addr || `이전 ${PTYPE[type].label}`; } });
+  const p = pl.find(x => x.id === edit.id) || (pl.push({ id: `p${Date.now()}`, lat: edit.lat, lng: edit.lng }), pl[pl.length - 1]);
+  p.type = type; p.addr = edit.addr || ''; p.name = type === 'fav' ? ((name || '').trim() || p.addr || '즐겨찾기') : '';
+  savePlaces(pl); setMeta('placeTip');
+  learnPlace(p).then(() => { smp = {}; });
+  edit.list ? placeSheet() : closeSheet();
+}
+function delPlace(b) {
+  if (!b.dataset.ok) { b.dataset.ok = 1; b.textContent = '한 번 더 누르면 지워요 (답한 층은 남아요)'; return; }
+  savePlaces(placesDb().filter(p => p.id !== edit.id));
+  edit.list ? placeSheet() : closeSheet();
 }
 
-// 주차 후 팝업: 지정 장소에서 처음 보는 바퀴 수일 때만
+// 주차 층 묻기·고치기
+let ask = null;
 function askFloor(t, place, laps, fix) {
-  if (document.getElementById('floorAsk')) return;
-  const meta = metaDb();
-  if (!fix && meta['skip:' + t.id]) return;
-  window._ask = { t, place, laps };
-  const el = document.createElement('div'); el.id = 'floorAsk';
-  el.innerHTML = `<div class="fa-card">
-    <div class="fa-tag">${fix ? '✏️ 주차 층 고치기' : '🅿️ ' + (place.name || '층 기록 장소')}</div>
-    <h3>몇 층에 주차했나요?</h3>
-    <div class="sub">${laps != null ? `주차장에서 <b>${laps}바퀴</b> 돌았어요. 알려주시면 다음부터 이만큼 돌면 그 층으로 저장할게요.` : '이번엔 바퀴 수를 못 쟀어요.'}</div>
-    <div class="fa-main">${['B1', 'B2', 'B3'].map(x => `<button onclick="answerFloor('${x}')">${floorName(x)}</button>`).join('')}</div>
-    <div class="fa-more">${['B4', '1F', '지상'].map(x => `<button onclick="answerFloor('${x}')">${floorName(x)}</button>`).join('')}<button onclick="answerFloor(null)">${fix ? '닫기' : '모르겠어요'}</button></div>
-  </div>`;
-  document.body.appendChild(el);
+  if (!fix && (metaDb()['skip:' + t.id] || document.getElementById('sheet') || document.getElementById('detail').classList.contains('show'))) return;
+  const g = judgeFloor(t, place).floor, used = [...new Set(samplesOf(place).map(x => x.floor))];
+  const all = [...FLOORS, ...used.filter(f => !FLOORS.includes(f))];
+  ask = { t, all };
+  const n = samplesOf(place).length;
+  openSheet(`<h3>${esc(placeLabel(place))} · ${!fix && g ? `${floorName(g)} 맞나요?` : '몇 층에 세웠나요?'}</h3>
+    <p>${laps == null ? '이번엔 주차장 안 움직임을 못 쟀어요. 답은 이 주차에만 적용돼요.' : `이 장소에서 답한 기록 ${n}개로 배우는 중이에요. 같은 층을 2번 알려주면 자동으로 떠요.`}</p>
+    <div class="fls">${all.map((f, i) => `<button class="${f === g ? 'on' : ''}" onclick="answerFloor(ask.all[${i}])">${floorName(f)}</button>`).join('')}</div>
+    <div class="flin"><input id="flIn" maxlength="12" placeholder="직접 입력 (예: 지하 5층, 3층)"><button onclick="answerFloor(typedFloor(document.getElementById('flIn').value))">저장</button></div>
+    <button class="shclose" onclick="answerFloor(null)">${fix ? '닫기' : '모르겠어요'}</button>`);
+}
+function typedFloor(s) {   // '지하 5층' → B5, '3층' → 3F. 그 밖에는 적은 그대로
+  s = s.trim(); let m;
+  if ((m = s.match(/^(?:지하|[bB])\s*(\d+)\s*층?$/))) return 'B' + m[1];
+  if ((m = s.match(/^(?:지상)?\s*(\d+)\s*(?:층|[fF])$/))) return m[1] + 'F';
+  return s;
 }
 function answerFloor(f) {
-  document.getElementById('floorAsk')?.remove();
-  const a = window._ask; if (!a) return;
-  if (f) saveAnswer(a.t, a.place, a.laps, f);
-  else { const m = metaDb(); m['skip:' + a.t.id] = 1; lsSet('floorMeta', m); }
-  renderPark(); renderList(periodTrips());
+  if (!ask) return;
+  if (f === '') return document.getElementById('flIn')?.focus();
+  if (f) { const db = floorsDb(); db[ask.t.id] = f; lsSet('floorsV2', db); smp = {}; }
+  else setMeta('skip:' + ask.t.id);
+  ask = null; closeSheet();
 }
 async function reaskFloor() {
   const t = lastParked(); const place = t && placeOf(t.endLoc); if (!place) return;
@@ -1041,24 +1131,21 @@ async function renderPark() {
     return;
   }
   const { lat, lng } = t.endLoc;
-  box.innerHTML = '';
+  box.innerHTML = placesDb().length || metaDb().placeTip || trips.length < 3 ? '' :
+    `<div class="card tip"><div><b>집·회사를 등록해 두세요</b><small>등록한 곳에서만 주차 층을 기억해요</small></div><button onclick="placeSheet()">등록</button><button class="x" aria-label="닫기" onclick="setMeta('placeTip'); renderPark()">✕</button></div>`;
   const place = placeOf(t.endLoc);
-  let f = place ? floorsDb()[t.id] : null;
+  let g = { floor: null, sure: false }, ready = false;
   const draw = (name) => {
-    const nm = name || `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
-    const tag = f ? `<span class="fl" onclick="reaskFloor()">${floorName(f)}</span>` : '';
-    sub.innerHTML = `${carVin ? carVin + ' · ' : ''}<a class="here" href="https://map.kakao.com/link/map/${encodeURIComponent('내 차')},${lat},${lng}" target="_blank">📍 ${nm}</a>${tag}`;
+    const nm = place ? placeLabel(place) : name || `${lat.toFixed(5)}, ${lng.toFixed(5)}`;
+    const tag = !place || !ready ? '' : `<span class="fl${g.sure ? '' : ' guess'}" onclick="reaskFloor()">${g.floor ? floorName(g.floor) + (g.sure ? '' : '?') : '층 입력'}</span>`;
+    sub.innerHTML = `${carVin ? carVin + ' · ' : ''}<a class="here" href="https://map.kakao.com/link/map/${encodeURIComponent('내 차')},${lat},${lng}" target="_blank">📍 ${esc(nm)}</a>${tag}`;
   };
   draw(addrCache[`${lat.toFixed(4)},${lng.toFixed(4)}`]);
-  if (place && !f) {
-    const laps = await tripLaps(t, place);
+  if (place) {
+    const laps = await tripLaps(t, place); await learnPlace(place);
     if (seq !== parkSeq) return;
-    let r = floorFromLaps(place.id, laps);
-    if (shortRepark(t, place)) { const pf = prevFloorAt(t, place); if (pf) r = { floor: pf, sure: true }; }
-    f = r.floor;
-    // 확실하지 않으면(경계 근처·거의 안 돎) 주차 후 12시간 안에 앱을 열 때 물어봄. 답하면 그 바퀴 수를 그 층으로 저장
-    if (!r.sure && Date.now() - t.end < 12 * 3600e3) askFloor(t, place, laps);
-    draw(addrCache[`${lat.toFixed(4)},${lng.toFixed(4)}`]);
+    g = judgeFloor(t, place); ready = true; draw();
+    if (!g.sure && Date.now() - t.end < 12 * 3600e3) askFloor(t, place, laps);   // 확실하지 않을 때만, 주차 후 12시간 안에 한 번
   }
   warmLaps();
   const name = await placeName(lat, lng);
@@ -1214,6 +1301,7 @@ function closeDetail() {
   hideDetail(); history.replaceState(null, '', location.pathname);
 }
 window.addEventListener('popstate', (e) => {
+  dropSheet();
   if (e.state && e.state.detail) {
     const m = location.hash.match(/trip=(\d{8}-\d{6})/), dm = location.hash.match(/day=(\d{4}-\d{2}-\d{2})/);
     setTimeout(() => { fromPop = false; }, 3000);

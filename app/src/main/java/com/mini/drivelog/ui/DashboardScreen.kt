@@ -23,6 +23,7 @@ import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
@@ -160,7 +161,7 @@ fun DashboardScreen(onOpenSettings: () -> Unit) {
             onClose = { askRoute = null }
         )
     }
-    Box(Modifier.fillMaxSize()) {
+    Box(Modifier.fillMaxSize().imePadding()) { // 이름·층을 적을 때 키보드가 입력칸을 가리지 않게
         AndroidView(factory = { webView }, modifier = Modifier.fillMaxSize())
         if (!inDetail && atTop) IconButton(
             onClick = onOpenSettings,
