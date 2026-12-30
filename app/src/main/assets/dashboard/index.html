@@ -59,11 +59,16 @@
   .lmon .ar { color:var(--sub); font-size:16px; transition:transform .15s; }
   .lmon[aria-expanded=true] .ar { transform:rotate(90deg); }
   .lbody { margin-bottom:14px; }
-  .lday { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin:14px 4px 6px; font-size:14px; }
-  .lday b { white-space:nowrap; }
+  .lbody { border:1px solid var(--line); border-radius:12px; overflow:hidden; background:var(--card); }
+  .lday { display:flex; align-items:center; gap:8px; padding:9px 12px 9px 14px; cursor:pointer; min-height:54px; }
+  .lday b { font-size:15px; white-space:nowrap; }
   .lday .sub { white-space:nowrap; }
-  .lday .dayplay { margin-left:auto; padding:7px 12px; font-size:13px; white-space:nowrap; }
-  .lcard { padding:0; overflow:hidden; }
+  .lday .dayplay { margin-left:auto; padding:7px 10px; font-size:13px; white-space:nowrap; }
+  .lday .ar { color:var(--sub); font-size:16px; transition:transform .15s; }
+  .lday[aria-expanded=true] .ar { transform:rotate(90deg); }
+  .lday:active { background:var(--line); }
+  .dgrp + .dgrp { border-top:1px solid var(--line); }
+  .lrows { background:var(--bg); border-top:1px solid var(--line); }
   .lrow { display:flex; align-items:center; gap:10px; padding:12px 14px; cursor:pointer; }
   .lrow + .lrow { border-top:1px solid var(--line); }
   .lrow:active { background:var(--line); }
@@ -340,17 +345,24 @@ function renderChart(list, from, to) {
       : `${WD[new Date(d + 'T00:00:00Z').getUTCDay()]}`;
     svg += `<rect class="bar" data-i="${i}" x="${x + bw * 0.15}" y="${y(v)}" width="${bw * 0.7}" height="${Math.max(h, v ? 2 : 0)}" rx="${Math.min(3, bw * 0.2)}" fill="var(--accent)"/>`
       + `<rect class="hit" data-i="${i}" x="${x}" y="0" width="${bw}" height="${H + 20}" fill="transparent"/>`
-      + (v && !many ? `<text x="${x + bw / 2}" y="${y(v) - 4}" text-anchor="middle" font-size="10" fill="var(--text)">${v < 10 ? v.toFixed(1) : v.toFixed(0)}</text>` : '')
+      + (v && !many ? `<text class="bval" data-i="${i}" x="${x + bw / 2}" y="${y(v) - 4}" text-anchor="middle" font-size="10" fill="var(--text)">${v < 10 ? v.toFixed(1) : v.toFixed(0)}</text>` : '')
       + (tick ? `<text x="${x + bw / 2}" y="${H + 15}" text-anchor="middle" font-size="10" fill="var(--sub)">${tick}</text>` : '');
   });
-  el.innerHTML = `<div class="sel" id="chartSel">막대를 누르면 거리가 보여요</div><svg width="${CW}" height="${H + 22}" viewBox="0 0 ${CW} ${H + 22}">${svg}</svg>${period !== 'all' ? '<div class="hint">← 밀어서 이전 · 다음 →</div>' : ''}`;
-  // 막대를 누르면 그 날(시간/달) 거리 표시 + 강조
-  el.querySelectorAll('.hit').forEach(r => r.addEventListener('click', () => {
-    const i = +r.dataset.i, d = days[i], v = byDay[d] || 0;
-    el.querySelectorAll('.bar').forEach(b => b.setAttribute('fill-opacity', b.dataset.i == i ? '1' : '0.45'));
-    document.getElementById('chartSel').innerHTML = `<b>${lab(d)}</b> · ${v.toFixed(1)} km`;
-  }));
+  el.innerHTML = `${many ? `<div class="sel" id="chartSel">${BAR_HINT}</div>` : ''}<svg width="${CW}" height="${H + 22}" viewBox="0 0 ${CW} ${H + 22}">${svg}</svg>${period !== 'all' ? '<div class="hint">← 밀어서 이전 · 다음 →</div>' : ''}`;
+  // 막대를 누르면 그 날(시간/달) 거리 표시 + 강조. 같은 막대·빈칸·다른 곳을 누르면 원래대로
+  let sel = -1;
+  const pick = (i) => {
+    sel = i === sel || !(byDay[days[i]] > 0) ? -1 : i;
+    el.querySelectorAll('.bar').forEach(b => b.setAttribute('fill-opacity', sel < 0 || +b.dataset.i === sel ? '1' : '0.45'));
+    el.querySelectorAll('.bval').forEach(b => { const v = byDay[days[+b.dataset.i]]; b.textContent = v < 10 || +b.dataset.i === sel ? v.toFixed(1) : v.toFixed(0); });
+    const box = document.getElementById('chartSel');
+    if (box) box.innerHTML = sel < 0 ? BAR_HINT : `<b>${lab(days[sel])}</b> · ${byDay[days[sel]].toFixed(1)} km`;
+  };
+  renderChart.clear = () => { if (sel >= 0) pick(-1); };
+  el.querySelectorAll('.hit').forEach(r => r.addEventListener('click', () => pick(+r.dataset.i)));
 }
+const BAR_HINT = '막대를 누르면 거리가 보여요';
+document.addEventListener('click', (e) => { if (!e.target.closest?.('.hit')) renderChart.clear?.(); });
 
 // 차트 좌우 스와이프: 오른쪽으로 밀면 이전 기간, 왼쪽으로 밀면 다음 기간
 (() => {
@@ -368,6 +380,8 @@ function renderChart(list, from, to) {
 let listMode = 'all'; try { listMode = localStorage.getItem('listMode') || 'all'; } catch {}
 const openMonths = {};
 function setListMode(m) { listMode = m; try { localStorage.setItem('listMode', m); } catch {} renderList(periodTrips()); }
+const openDays = {};
+function toggleDay(k) { openDays[k] = !openDays[k]; renderList(periodTrips()); }
 function toggleMonth(k) { openMonths[k] = !openMonths[k]; renderList(periodTrips()); }
 const sumKm = (l) => l.reduce((a, t) => a + (t.distanceKm || 0), 0);
 const kmText = (v) => v >= 1000 ? Math.round(v).toLocaleString('ko-KR') : v.toFixed(1);
@@ -375,13 +389,16 @@ function groupBy(l, f) { const m = new Map(); l.forEach(t => { const k = f(t); m
 function daysHtml(l) {
   let h = '';
   groupBy(l, t => dayKey(t.start)).forEach((ts, k) => {
-    h += `<div class="lday"><b>${dayLabel(k)}</b><span class="sub">${ts.length}회 · ${kmText(sumKm(ts))}km</span><button class="dayplay" onclick="openDay('${k}')">▶ 경로 재생</button></div><div class="card lcard">`;
+    const on = !!openDays[k];                                             // 날짜는 접어 두고, 누른 날만 펼침
+    h += `<div class="dgrp"><div class="lday" role="button" aria-expanded="${on}" onclick="toggleDay('${k}')"><b>${dayLabel(k)}</b><span class="sub">${ts.length}회 · ${kmText(sumKm(ts))}km</span><button class="dayplay" onclick="event.stopPropagation();openDay('${k}')">▶ 경로</button><span class="ar">›</span></div>`;
+    if (!on) { h += '</div>'; return; }
+    h += '<div class="lrows">';
     ts.forEach(t => {
       const fl = floorOf(t), still = !(t.distanceKm >= 0.1);
       const info = still ? '거의 안 움직임' : [dur(t.durationMin), `${t.avgSpeedKmh}km/h`, t.batteryUsed != null ? `🔋${t.batteryUsed}%` : '', t.whPerKm > 0 ? `⚡${t.whPerKm}` : ''].filter(Boolean).join(' · ');
       h += `<div class="lrow${still ? ' still' : ''}" onclick="openDetail('${t.id}')"><div class="a"><div class="tm">${hm(t.start)} → ${hm(t.end)}${fl ? `<span class="pk">🅿️ ${fl}</span>` : ''}</div><div class="sub">${info}</div></div><div class="km">${(t.distanceKm || 0).toFixed(1)}<small>km</small></div></div>`;
     });
-    h += '</div>';
+    h += '</div></div>';
   });
   return h;
 }
@@ -390,7 +407,7 @@ function renderList(list) {
   document.querySelectorAll('.lseg button').forEach(b => b.classList.toggle('on', b.dataset.l === listMode));
   document.getElementById('listTitle').textContent = `주행 목록 ${l.length}회`;
   if (!l.length) { box.innerHTML = `<div class="empty">${all ? '아직 주행 기록이 없어요.<br>차를 출발→주차하면 자동으로 기록돼요.' : '이 기간에는 주행 기록이 없어요.<br>위의 "전체 기록"을 누르면 모두 볼 수 있어요.'}</div>`; return; }
-  if (!all) { box.innerHTML = daysHtml(l); return; }
+  if (!all) { box.innerHTML = `<div class="lbody">${daysHtml(l)}</div>`; return; }
   let html = '', first = true;
   groupBy(l, t => dayKey(t.start).slice(0, 7)).forEach((ts, k) => {
     if (first && openMonths[k] === undefined) openMonths[k] = true;   // 가장 최근 달은 펼쳐 둠
