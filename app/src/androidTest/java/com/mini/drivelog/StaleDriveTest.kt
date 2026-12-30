@@ -72,4 +72,18 @@ class StaleDriveTest {
         assertEquals(List(5) { 10L to 1 } + listOf(60L to 0) + List(3) { 10L to 1 } + listOf(5L to 0), moves)
         db.writableDatabase.delete("drives", "id=?", arrayOf(id.toString()))
     }
+
+    /** 30초마다 한 번 기록된 주행: 달리는 중에 가짜 멈춤이 끼면 안 된다 (6.3.1~6.4 버그). */
+    @Test fun replayNeverInventsAStopBetweenSparsePoints() {
+        val t0 = 1_700_000_000_000L
+        fun p(sec: Int, step: Int, v: Double) = com.mini.drivelog.data.Position(t0 + sec * 1000L, 37.60 + step * 0.001, 127.13, v)
+        fun gaps(l: List<com.mini.drivelog.data.Position>) = l.zipWithNext { a, b ->
+            (b.timestampMs - a.timestampMs) / 1000 to Math.round((b.lat - a.lat) * 1000).toInt() }
+        // 달리는 중 30초 간격 → 그대로
+        assertEquals(List(5) { 30L to 1 }, gaps(LocalDashboardApi.withoutRepeats((0..5).map { p(it * 30, it, 35.0) })))
+        // 같은 자리가 겹쳐 적혔어도 달리는 속도면 멈춤이 아니다
+        assertEquals(listOf(30L to 1), gaps(LocalDashboardApi.withoutRepeats(listOf(p(0, 0, 35.0), p(20, 0, 35.0), p(30, 1, 35.0)))))
+        // 속도 0이 다시 기록된 진짜 신호 대기 → 그때까지만 멈춤
+        assertEquals(listOf(30L to 0, 30L to 1), gaps(LocalDashboardApi.withoutRepeats(listOf(p(0, 0, 0.0), p(30, 0, 0.0), p(60, 1, 30.0)))))
+    }
 }
