@@ -24,6 +24,15 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(
                 colorScheme = darkColorScheme(
                     primary = Color(0xFF3E7BFA),
+                    onPrimary = Color.White, // 안 정하면 기본값(진보라)이라 파란 버튼 글씨가 안 보인다
+                    secondaryContainer = Color(0xFF26375C),
+                    onSecondaryContainer = Color(0xFFDCE7FF),
+                    surfaceVariant = Color(0xFF2A2D33),
+                    onSurfaceVariant = Color(0xFFA9AFB8),
+                    surfaceContainer = Color(0xFF1B1D21),
+                    surfaceContainerHigh = Color(0xFF202328),
+                    surfaceContainerHighest = Color(0xFF2A2D33),
+                    outline = Color(0xFF6B727C),
                     background = Color(0xFF111214),
                     surface = Color(0xFF1B1D21),
                     onBackground = Color(0xFFECEEF1),

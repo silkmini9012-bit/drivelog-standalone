@@ -69,6 +69,15 @@ class RouteAppTest {
         ins.runOnMainSync { DashboardDebug.webView?.evaluateJavascript(code) { v -> q.offer(v ?: "null") } }
         return q.poll(5, java.util.concurrent.TimeUnit.SECONDS)
     }
+    /** 실제 화면을 사람이 볼 수 있게 로그로 내보낸다 */
+    private fun shot(name: String) {
+        Thread.sleep(1200)
+        val b = ins.uiAutomation.takeScreenshot() ?: return
+        val o = java.io.ByteArrayOutputStream()
+        android.graphics.Bitmap.createScaledBitmap(b, 540, b.height * 540 / b.width, true).compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, o)
+        android.util.Base64.encodeToString(o.toByteArray(), android.util.Base64.NO_WRAP).chunked(3000)
+            .forEachIndexed { i, c -> android.util.Log.i("SHOT", "$name:$i:$c"); Thread.sleep(5) }
+    }
     private fun pressRoute() = js("me = {lat:37.521, lng:127.105, at:Date.now()}; document.getElementById('btnRoute').click(); 1")
 
     /** 실제 순서: 실시간 화면 → 길찾기 → 처음엔 고르기 → 다음부터 바로 → 설정에서 바꾸기 */
@@ -86,9 +95,9 @@ class RouteAppTest {
                 while (js("typeof openLive === 'function' && document.readyState === 'complete'") != "true" && System.currentTimeMillis() < end) Thread.sleep(500)
                 js("openLive(); 1")
                 while (js("livePts.length") != "2" && System.currentTimeMillis() < end) Thread.sleep(500)
-                assertEquals("2", js("livePts.length"))
+                assertEquals("2", js("livePts.length")); shot("live")
                 pressRoute()
-                find("어떤 지도로"); find("네이버지도"); tap("카카오맵")
+                find("어떤 지도로"); find("네이버지도"); shot("dialog"); tap("카카오맵")
                 find("FAKE kakaomap://route?sp=37.521000,127.105000&ep=37.450200,127.126700&by=CAR")
                 assertEquals("kakao", Prefs.routeApp)
                 sh("input keyevent 4"); find("길찾기")
@@ -98,7 +107,7 @@ class RouteAppTest {
                 tap("|설정"); Thread.sleep(1500)
                 if (nodes().none { label(it).contains("길찾기 지도 앱") }) tap("설정|")
                 find("길찾기 지도 앱"); tap("네이버지도")
-                assertEquals("naver", Prefs.routeApp)
+                assertEquals("naver", Prefs.routeApp); shot("settings")
             }
             ActivityScenario.launch(MainActivity::class.java).use {
                 val end = System.currentTimeMillis() + 30_000

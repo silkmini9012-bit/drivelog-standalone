@@ -87,15 +87,22 @@
   #detail .top { position:sticky; top:0; z-index:20; background:var(--bg); display:flex; align-items:center; gap:10px; padding:14px; border-bottom:1px solid var(--line); }
   #detail .top button { background:none; border:0; color:var(--text); font-size:22px; padding:0 6px; }
   #mapwrap { flex:none; position:relative; height:68%; min-height:360px; }
-  #mapbtns { display:flex; position:absolute; right:10px; bottom:10px; z-index:10; flex-direction:column; align-items:flex-end; gap:8px; }
-  #btnFollow, #btnMe, #btnRoute { display:none; }
-  #detail.livemode #btnFollow, #detail.livemode #btnMe, #detail.livemode #btnRoute { display:block; }
-  #mapbtns .zoom { display:flex; flex-direction:column; border-radius:12px; overflow:hidden; box-shadow:0 2px 8px rgba(0,0,0,.35); }
-  #mapbtns .zoom button { width:48px; height:48px; padding:0; border-radius:0; box-shadow:none; font-size:26px; font-weight:500; line-height:1; touch-action:manipulation; }
-  #mapbtns .zoom button + button { border-top:1px solid #d5d8dd; }
-  #mapbtns .zoom button:active { background:#e3e5e9; }
-  #mapbtns button { padding:12px 14px; font-size:15px; font-weight:700; border-radius:12px; border:0; background:#fff; color:#15171a; box-shadow:0 2px 8px rgba(0,0,0,.35); }
-  #mapbtns button.on { background:#3e7bfa; color:#fff; }
+  #mapbtns { display:flex; position:absolute; right:10px; bottom:10px; z-index:10; flex-direction:column; gap:8px; width:52px; }
+  #mapbtns .grp { border-radius:14px; overflow:hidden; background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.18), 0 4px 14px rgba(0,0,0,.18); }
+  #mapbtns .grp.live { display:none; }
+  #detail.livemode #mapbtns .grp.live { display:block; }
+  #mapbtns button { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:4px; width:52px; height:54px; margin:0; padding:0; border:0; border-radius:0; background:#fff; color:#2b2f36; font-family:inherit; font-size:11px; font-weight:600; line-height:1; letter-spacing:-.4px; white-space:nowrap; touch-action:manipulation; -webkit-tap-highlight-color:transparent; }
+  #mapbtns .zoom button { height:44px; }
+  #mapbtns button + button { border-top:1px solid #eceef1; }
+  #mapbtns button:active { background:#eef1f5; }
+  #mapbtns svg { width:22px; height:22px; fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; stroke-linejoin:round; pointer-events:none; }
+  #mapbtns button.on { background:#e8f0ff; color:#2f6bef; }
+  #mapbtns #btnRoute { background:#3e7bfa; color:#fff; }
+  #mapbtns #btnRoute:active { background:#2f66dc; }
+  #mapbtns button.busy svg { animation:mbusy 1s ease-in-out infinite; }
+  @keyframes mbusy { 50% { opacity:.25; } }
+  #mapmsg { position:absolute; left:50%; top:12px; transform:translateX(-50%); z-index:11; padding:9px 14px; border-radius:999px; background:rgba(20,22,26,.88); color:#fff; font-size:13px; font-weight:600; white-space:nowrap; opacity:0; transition:opacity .18s; pointer-events:none; }
+  #mapmsg.show { opacity:1; }
   #detail { padding-bottom:90px; }
   body { padding-bottom:90px; }
   #map { height:100%; position:relative; z-index:0; }
@@ -192,7 +199,20 @@
 <div id="detail">
   <div class="top"><button onclick="closeDetail()" aria-label="뒤로">←</button><div><div id="dtitle" style="font-weight:700"></div><div class="sub" id="dsub"></div></div></div>
   <div id="mapwrap"><div id="map"></div>
-    <div id="mapbtns"><div class="zoom"><button onclick="mapZoom(1)" aria-label="지도 확대">+</button><button onclick="mapZoom(-1)" aria-label="지도 축소">−</button></div><button id="btnFollow" onclick="toggleFollow()">🚗 차 따라가기</button><button id="btnMe" onclick="showMe()">📍 내 위치</button><button id="btnRoute" onclick="routeToCar()">🧭 차까지 길찾기</button></div>
+    <div id="mapmsg" role="status"></div>
+    <div id="mapbtns">
+      <div class="grp zoom">
+        <button onclick="mapZoom(1)" aria-label="지도 확대"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg></button>
+        <button onclick="mapZoom(-1)" aria-label="지도 축소"><svg viewBox="0 0 24 24"><path d="M5 12h14"/></svg></button>
+      </div>
+      <div class="grp live">
+        <button id="btnFollow" onclick="toggleFollow()" aria-label="차 따라가기" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M5 11l1.6-4.4A2.4 2.4 0 0 1 8.9 5h6.2a2.4 2.4 0 0 1 2.3 1.6L19 11M5 11h14a2 2 0 0 1 2 2v4H3v-4a2 2 0 0 1 2-2zM5.5 17v2M18.5 17v2M7 14h.01M17 14h.01"/></svg><span>따라가기</span></button>
+        <button id="btnMe" onclick="showMe()" aria-label="내 위치"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="6.5"/><circle cx="12" cy="12" r="1.8" fill="currentColor"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3"/></svg><span>내 위치</span></button>
+      </div>
+      <div class="grp live">
+        <button id="btnRoute" onclick="routeToCar()" aria-label="차까지 길찾기"><svg viewBox="0 0 24 24"><path d="M6 20v-7a4 4 0 0 1 4-4h9M15 5l4 4-4 4"/></svg><span>길찾기</span></button>
+      </div>
+    </div>
   </div>
   <div id="legend"><span>🔴 정체</span><div class="bar"></div><span>원활 🟢</span><span id="legend-range" style="margin-left:6px">0 · 30 · 60+ km/h</span></div>
   <div id="replay">
@@ -443,7 +463,7 @@ function centerCar() {
 function toggleFollow() {
   follow = !follow;
   document.getElementById('btnFollow').classList.toggle('on', follow);
-  document.getElementById('btnFollow').textContent = follow ? '🚗 따라가는 중' : '🚗 차 따라가기';
+  document.getElementById('btnFollow').setAttribute('aria-pressed', follow);
   if (follow) { if (kmap && kmap.getLevel() > 5) kmap.setLevel(4); centerCar(); }
 }
 function stopFollow() { if (follow) toggleFollow(); }
@@ -466,18 +486,27 @@ function drawMe() {
 }
 function showMe() {
   stopFollow(); startMe();
-  if (!me) { document.getElementById('btnMe').textContent = '📍 위치 찾는 중…'; setTimeout(() => { document.getElementById('btnMe').textContent = '📍 내 위치'; if (me) showMe(); }, 3000); return; }
+  if (!me) {
+    const b = document.getElementById('btnMe'); b.classList.add('busy'); mapMsg('내 위치 찾는 중…');
+    setTimeout(() => { b.classList.remove('busy'); if (me) showMe(); else mapMsg('내 위치를 못 찾았어요'); }, 3000); return;
+  }
   drawMe(); if (kmap) kmap.setCenter(new kakao.maps.LatLng(me.lat, me.lng));
+}
+
+// 지도 위에 잠깐 뜨는 안내
+let mapMsgT = null;
+function mapMsg(t) {
+  const e = document.getElementById('mapmsg'); e.textContent = t; e.classList.add('show');
+  clearTimeout(mapMsgT); mapMsgT = setTimeout(() => e.classList.remove('show'), 2800);
 }
 
 // 내 위치 → 차의 지금 위치 길찾기. 어느 지도 앱을 열지는 앱(DashboardScreen)이 정한다
 let routeBusy = false;
 function routeToCar() {
   if (routeBusy) return;
-  const b = document.getElementById('btnRoute'), label = '🧭 차까지 길찾기';
-  const say = (t) => { b.textContent = t; setTimeout(() => { if (!routeBusy) b.textContent = label; }, 3000); };
+  const b = document.getElementById('btnRoute'), say = mapMsg;
   const go = () => {
-    routeBusy = false; b.textContent = label;
+    routeBusy = false; b.classList.remove('busy');
     if (!document.getElementById('detail').classList.contains('livemode')) return;   // 찾는 사이 화면을 닫았으면 열지 않음
     if (!livePts.length) return say('차 위치가 아직 없어요');
     const c = livePts[livePts.length - 1];
@@ -485,10 +514,10 @@ function routeToCar() {
   };
   if (me && Date.now() - me.at < 60000) return go();
   if (!navigator.geolocation) return say('내 위치를 못 찾았어요');
-  routeBusy = true; b.textContent = '📍 위치 찾는 중…';
+  routeBusy = true; b.classList.add('busy'); say('내 위치 찾는 중…');
   navigator.geolocation.getCurrentPosition(
     (p) => { me = { lat: p.coords.latitude, lng: p.coords.longitude, at: Date.now() }; drawMe(); go(); },
-    () => { routeBusy = false; say('내 위치를 못 찾았어요'); },
+    () => { routeBusy = false; b.classList.remove('busy'); say('내 위치를 못 찾았어요'); },
     { enableHighAccuracy: true, maximumAge: 30000, timeout: 10000 });
 }
 

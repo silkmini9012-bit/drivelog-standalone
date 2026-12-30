@@ -3,13 +3,24 @@ package com.mini.drivelog.ui
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.RadioButton
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -19,10 +30,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.core.graphics.drawable.toBitmap
 import com.mini.drivelog.data.Prefs
 import java.util.Locale
 
@@ -68,39 +84,78 @@ enum class RouteApp(val id: String, val label: String, val pkg: String) {
     }
 }
 
+/** 지도 앱 한 줄: 폰에 깔린 그 앱의 아이콘 + 이름 */
+@Composable
+private fun MapAppRow(app: RouteApp, enabled: Boolean, selected: Boolean, onClick: () -> Unit, end: @Composable () -> Unit) {
+    val context = LocalContext.current
+    val icon = remember(app) {
+        runCatching { context.packageManager.getApplicationIcon(app.pkg).toBitmap(120, 120).asImageBitmap() }.getOrNull()
+    }
+    val c = MaterialTheme.colorScheme
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(64.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .background(if (selected) c.secondaryContainer else c.surfaceVariant)
+            .clickable(enabled = enabled, onClick = onClick)
+            .alpha(if (enabled) 1f else 0.45f)
+            .padding(horizontal = 14.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        if (icon != null) Image(icon, contentDescription = null, modifier = Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)))
+        else Box(Modifier.size(38.dp).clip(RoundedCornerShape(10.dp)).background(c.outline), contentAlignment = Alignment.Center) {
+            Text(app.label.take(1), color = c.onSurface, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+        }
+        Text(app.label, color = c.onSurface, fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.weight(1f).padding(start = 14.dp))
+        end()
+    }
+}
+
 /** 처음 한 번만 뜨는 선택 창 */
 @Composable
 fun RouteAppDialog(onPick: (RouteApp) -> Unit, onClose: () -> Unit) {
-    AlertDialog(
-        onDismissRequest = onClose,
-        title = { Text("어떤 지도로 길찾기 할까요?", fontWeight = FontWeight.Bold, fontSize = 20.sp) },
-        text = {
-            Column {
-                Text("한 번만 고르면 다음부터 바로 열려요. 나중에 설정에서 바꿀 수 있어요.", fontSize = 16.sp, modifier = Modifier.padding(bottom = 12.dp))
-                RouteApp.entries.forEach { a -> PrimaryButton(a.label) { onPick(a) } }
+    val c = MaterialTheme.colorScheme
+    Dialog(onDismissRequest = onClose) {
+        Surface(shape = RoundedCornerShape(24.dp), color = c.surfaceContainerHigh) {
+            Column(Modifier.padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 10.dp)) {
+                Text("어떤 지도로 열까요?", color = c.onSurface, fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                Text("다음부터는 바로 열려요. 설정에서 바꿀 수 있어요.", color = c.onSurfaceVariant, fontSize = 14.sp, lineHeight = 20.sp,
+                    modifier = Modifier.padding(top = 6.dp, bottom = 18.dp))
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    RouteApp.entries.forEach { a ->
+                        MapAppRow(a, enabled = true, selected = false, onClick = { onPick(a) }) {
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null, tint = c.onSurfaceVariant)
+                        }
+                    }
+                }
+                TextButton(onClick = onClose, modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                    Text("취소", color = c.onSurfaceVariant, fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
-        },
-        confirmButton = {},
-        dismissButton = { TextButton(onClick = onClose) { Text("취소", fontSize = 16.sp) } }
-    )
+        }
+    }
 }
 
 /** 설정: 길찾기 지도 앱 바꾸기 */
 @Composable
 fun RouteAppSetting() {
     val context = LocalContext.current
+    val c = MaterialTheme.colorScheme
     val installed = remember { RouteApp.installedApps(context) }
     var saved by remember { mutableStateOf(Prefs.routeApp) }
     val now = RouteApp.choose(saved, installed)
     InfoCard {
         Text("길찾기 지도 앱", fontWeight = FontWeight.Bold, fontSize = 19.sp)
-        Text("실시간 화면의 길찾기 버튼을 누르면 열려요.", fontSize = 15.sp, modifier = Modifier.padding(top = 4.dp))
-        RouteApp.entries.forEach { a ->
-            val has = a in installed
-            val pick = { Prefs.routeApp = a.id; saved = a.id }
-            Row(Modifier.fillMaxWidth().clickable(enabled = has, onClick = pick), verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(selected = now == a, enabled = has, onClick = pick)
-                Text(if (has) a.label else "${a.label} (설치 안 됨)", fontSize = 18.sp)
+        Text("실시간 화면의 길찾기 버튼을 누르면 열려요.", color = c.onSurfaceVariant, fontSize = 14.sp, modifier = Modifier.padding(top = 4.dp, bottom = 14.dp))
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            RouteApp.entries.forEach { a ->
+                val has = a in installed
+                MapAppRow(a, enabled = has, selected = now == a, onClick = { Prefs.routeApp = a.id; saved = a.id }) {
+                    if (!has) Text("설치 안 됨", color = c.onSurfaceVariant, fontSize = 13.sp)
+                    else if (now == a) Icon(Icons.Default.Check, contentDescription = "선택됨", tint = c.primary)
+                }
             }
         }
     }
