@@ -60,6 +60,8 @@ object SignalServer {
         .readTimeout(40, TimeUnit.SECONDS)
         .build()
 
+    private val slowClient: OkHttpClient by lazy { client.newBuilder().readTimeout(70, TimeUnit.SECONDS).writeTimeout(70, TimeUnit.SECONDS).build() }
+
     /** SSE는 오래 열어 두므로 읽기 시간 제한 없음 (서버가 25초마다 ping) */
     val streamClient: OkHttpClient = client.newBuilder()
         .readTimeout(90, TimeUnit.SECONDS)
@@ -68,7 +70,59 @@ object SignalServer {
 
     private val JSON = "application/json; charset=utf-8".toMediaType()
 
-    fun isRegistered(): Boolean = Prefs.serverToken.isNotBlank() && Prefs.serverHost.isNotBlank()
+    fun isRegistered(): Boolean = Prefs.serverToken.isNotBlank() && (Prefs.guest || Prefs.serverHost.isNotBlank())
+
+    // ───────── 지인과 같이 보기 ─────────
+    data class Guest(val id: String, val name: String, val online: Boolean, val seenAt: Long, val history: Boolean)
+    data class Invite(val base: String, val code: String)
+
+    /** 같이 보기를 할 수 있는 서버 버전인지 */
+    suspend fun supportsShare(): Boolean =
+        call(Request.Builder().url("$baseUrl/health").get().build()).optInt("v", 1) >= 4
+
+    /** 하루 한 번 저절로 새 버전이 되는 서버(처음 만든 사람 것). 다른 사람 서버는 명령을 다시 붙여넣어야 바뀐다 */
+    val updatesItself: Boolean get() = Prefs.serverBase == LEGACY_BASE
+
+    /** 초대 링크 만들기 (24시간, 한 번만) */
+    suspend fun invite(name: String, history: Boolean): String =
+        call(authed("$baseUrl/api/invite").post(JSONObject().put("name", name).put("history", history).toString().toRequestBody(JSON)).build()).getString("link")
+
+    suspend fun guests(): List<Guest> {
+        val a = call(authed("$baseUrl/api/guests").get().build()).getJSONArray("guests")
+        return (0 until a.length()).map { a.getJSONObject(it) }.map {
+            Guest(it.getString("id"), it.getString("name"), it.optBoolean("online"), it.optLong("seenAt"), it.optBoolean("history"))
+        }
+    }
+
+    suspend fun removeGuest(id: String) { call(authed("$baseUrl/api/guests?id=$id").delete().build()) }
+
+    /** 받은 초대 글 전체를 붙여넣어도 링크만 찾아낸다. 우리 서버 모양의 주소만 받는다 */
+    fun parseInvite(text: String): Invite? {
+        val m = Regex("""https://(\d{1,3}-\d{1,3}-\d{1,3}-\d{1,3})\.sslip\.io/join#([a-z0-9]{24})(?![a-z0-9])""").find(text) ?: return null
+        return Invite("https://${m.groupValues[1]}.sslip.io", m.groupValues[2])
+    }
+
+    /** 초대로 들어가기. 이 폰은 보기 전용이 된다 */
+    suspend fun join(i: Invite) {
+        val before = Prefs.serverBase
+        Prefs.serverBase = i.base
+        try {
+            val j = call(Request.Builder().url("$baseUrl/api/join").post(JSONObject().put("code", i.code).toString().toRequestBody(JSON)).build())
+            Prefs.serverToken = j.getString("token")
+        } catch (e: Exception) { Prefs.serverBase = before; throw e }
+        Prefs.lastLiveAt = 0L; Prefs.lastServerEventAt = 0L; Prefs.guestSyncedAt = 0L; Prefs.currentDriveId = -1L; Prefs.currentChargeId = -1L
+        Prefs.guest = true; Prefs.setupDone = true; Prefs.serviceEnabled = true
+    }
+
+    /** (지인 폰) 지난 기록 물어보기. starts가 비어 있으면 목록 */
+    suspend fun history(starts: List<Long> = emptyList()): JSONObject =
+        call(authed("$baseUrl/api/history" + if (starts.isEmpty()) "" else "?starts=" + starts.joinToString(",")).get().build(), slowClient)
+
+    /** (주인 폰) 지인이 물어본 기록 보내기 */
+    suspend fun answer(rid: String, body: String) { call(authed("$baseUrl/api/answer?rid=$rid").post(body.toRequestBody(JSON)).build(), slowClient) }
+
+    /** (지인 폰) 그만 보기 */
+    suspend fun leave() { runCatching { call(authed("$baseUrl/api/me").delete().build()) } }
 
     /** 전용 주소 받기. 이미 있으면 그대로 쓴다. */
     suspend fun ensureRegistered(): String {
@@ -120,9 +174,9 @@ object SignalServer {
     private fun authed(url: String): Request.Builder =
         Request.Builder().url(url).header("Authorization", "Bearer ${Prefs.serverToken}")
 
-    private suspend fun call(request: Request): JSONObject = withContext(Dispatchers.IO) {
+    private suspend fun call(request: Request, http: OkHttpClient = client): JSONObject = withContext(Dispatchers.IO) {
         try {
-            client.newCall(request).execute().use { res ->
+            http.newCall(request).execute().use { res ->
                 val text = res.body?.string().orEmpty()
                 val json = runCatching { JSONObject(text) }.getOrDefault(JSONObject())
                 if (!res.isSuccessful) {

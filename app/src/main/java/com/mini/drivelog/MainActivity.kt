@@ -49,6 +49,11 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (System.currentTimeMillis() - Prefs.guestSyncedAt > 10 * 60_000L) com.mini.drivelog.service.PollService.instance?.syncNow()
+    }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
@@ -67,6 +72,11 @@ class MainActivity : ComponentActivity() {
             // 내 서버의 '앱에 연결' 버튼. 주소만 채워 두고, 연결은 사용자가 화면에서 직접 누른다
             com.mini.drivelog.data.SignalServer.parseBase(data.getQueryParameter("base").orEmpty())?.let {
                 com.mini.drivelog.ui.ServerLinkBus.base.value = it
+            }
+        } else if (data.scheme == "drivelog" && data.host == "join") {
+            // 초대 링크. 화면만 띄우고, 들어가는 것은 사용자가 동의하고 직접 누른다
+            com.mini.drivelog.data.SignalServer.parseInvite("${data.getQueryParameter("base")}/join#${data.getQueryParameter("code")}")?.let {
+                com.mini.drivelog.ui.JoinBus.invite.value = it
             }
         } else if (data.scheme == "drivelog" && data.host == "ntfy") {
             data.getQueryParameter("topic")?.let { com.mini.drivelog.data.Prefs.ntfyTopic = it }

@@ -117,6 +117,24 @@ object Prefs {
                 .also { secure.edit().putString("setup_code", it).apply() }
         }
 
+    /** 지인의 차를 초대받아 같이 보는 폰인지 (테슬라 로그인·서버 설정 없음, 보기만) */
+    var guest: Boolean
+        get() = plain.getBoolean("guest", false)
+        set(v) = plain.edit().putBoolean("guest", v).apply()
+
+    /** 차 주인 폰에서 지난 기록을 마지막으로 맞춘 때 */
+    var guestSyncedAt: Long
+        get() = plain.getLong("guest_synced_at", 0L)
+        set(v) = plain.edit().putLong("guest_synced_at", v).apply()
+
+    /** 같이 보기가 끝남: 처음 깔았을 때 상태로 */
+    fun clearGuest() {
+        serverToken = ""; serverBase = ""; vin = ""; vehicleName = ""
+        lastLiveAt = 0L; lastServerEventAt = 0L; currentDriveId = -1L; currentChargeId = -1L
+        lastBatteryLevel = -1; lastOdometerKm = -1.0; guestSyncedAt = 0L; wizardStep = 0
+        serviceEnabled = false; setupDone = false; guest = false
+    }
+
     /** 내 서버를 연결한 때 (구글 무료 체험 90일이 끝나기 전에 알려주려고) */
     var serverSince: Long
         get() = plain.getLong("server_since", 0L)

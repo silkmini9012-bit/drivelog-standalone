@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 내 구글 계정에 나만 쓰는 DriveLog 서버를 만든다 (Google Cloud Shell에서 실행).
 #   curl -fsSL https://raw.githubusercontent.com/silkmini9012-bit/drivelog-standalone/main/server/my-server.sh | bash -s -- <앱이 준 코드>
-# 다시 실행해도 안전: 이미 있으면 새로 만들지 않고, 새 폰(코드)만 연결할 수 있게 바꾼다.
+# 다시 실행해도 안전: 이미 있으면 새로 만들지 않고, 새 폰(코드)을 연결할 수 있게 바꾸고 서버 프로그램을 새 버전으로 고친다.
+# (차 열쇠, 연결, 초대한 지인은 그대로 남는다)
 # 서버: e2-micro 1대, us-west1, 표준 디스크 30GB (구글 무료 등급). 이메일 등 개인정보는 읽거나 보내지 않는다.
 set -euo pipefail
 main() {
@@ -54,32 +55,36 @@ else
 fi
 
 say "5/6 내 서버"
+TAG=$(date +%s)
 STATUS=$(gcloud compute instances describe $NAME --zone=$ZONE --format='value(status)' --quiet 2>/dev/null || true)
-if [ -z "$STATUS" ]; then
-  T=$(mktemp)
-  cat > "$T" <<EOS
+T=$(mktemp)
+cat > "$T" <<EOS
 #!/bin/bash
-[ -f /opt/drivelog-installed ] && exit 0
-curl -fsSL $RAW/install.sh | bash > /var/log/drivelog-install.log 2>&1 && touch /opt/drivelog-installed
+[ "\$(cat /opt/drivelog-installed 2>/dev/null)" = "$TAG" ] && exit 0
+curl -fsSL $RAW/install.sh | bash > /var/log/drivelog-install.log 2>&1 && echo "$TAG" > /opt/drivelog-installed
 EOS
+if [ -z "$STATUS" ]; then
   gcloud compute instances create $NAME --zone=$ZONE --machine-type=e2-micro \
     --image-family=ubuntu-2404-lts-amd64 --image-project=ubuntu-os-cloud \
     --boot-disk-size=30GB --boot-disk-type=pd-standard --tags=drivelog \
     --no-service-account --no-scopes \
     --metadata=drivelog-code="$CODE" --metadata-from-file=startup-script="$T" --quiet >/dev/null
-  rm -f "$T"
   echo "만들었어요"
 else
-  [ "$STATUS" = RUNNING ] || gcloud compute instances start $NAME --zone=$ZONE --quiet >/dev/null
-  gcloud compute instances add-metadata $NAME --zone=$ZONE --metadata=drivelog-code="$CODE" --quiet >/dev/null
-  echo "이미 있는 서버에 이 폰을 연결할 수 있게 했어요"
+  gcloud compute instances add-metadata $NAME --zone=$ZONE --metadata=drivelog-code="$CODE" --metadata-from-file=startup-script="$T" --quiet >/dev/null
+  # 다시 켜지면서 새 버전을 받는다. 주소(IP)는 그대로
+  if [ "$STATUS" = RUNNING ]; then gcloud compute instances reset $NAME --zone=$ZONE --quiet >/dev/null
+  else gcloud compute instances start $NAME --zone=$ZONE --quiet >/dev/null; fi
+  echo "이미 있는 서버에 이 폰을 연결할 수 있게 하고, 새 버전으로 고치는 중이에요"
 fi
+rm -f "$T"
 IP=$(gcloud compute instances describe $NAME --zone=$ZONE --format='value(networkInterfaces[0].accessConfigs[0].natIP)' --quiet)
 URL="https://${IP//./-}.sslip.io"
 
 say "6/6 서버가 켜질 때까지 기다리기 (처음엔 5~15분)"
 OK=
-for _ in $(seq 1 120); do curl -fsS -m 8 "$URL/health" >/dev/null 2>&1 && { OK=1; break; }; printf .; sleep 10; done
+# 버전 4 이상이 대답해야 끝 (다시 켜지는 동안 예전 버전이 잠깐 대답할 수 있음)
+for _ in $(seq 1 120); do curl -fsS -m 8 "$URL/health" 2>/dev/null | grep -qE '"v":([4-9]|[1-9][0-9])' && { OK=1; break; }; printf .; sleep 10; done
 [ -n "$OK" ] || die "아직 서버가 안 켜졌어요. 10분 뒤 같은 명령을 다시 붙여넣어 주세요. (서버 숫자: $IP)"
 
 printf '\n\n\033[1;32m✅ 다 됐어요! DriveLog 앱으로 돌아가서 이 숫자를 넣으세요\033[0m\n\n        \033[1;33m%s\033[0m\n\n폰에서 보고 있다면 이 주소를 눌러도 돼요: %s/connect\n' "$IP" "$URL"

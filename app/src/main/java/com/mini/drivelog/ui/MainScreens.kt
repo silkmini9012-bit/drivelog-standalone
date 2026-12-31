@@ -500,6 +500,8 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
     var capacity by remember { mutableStateOf(Prefs.batteryCapacityKwh.toInt().toString()) }
     var message by remember { mutableStateOf("") }
 
+    var sharing by remember { mutableStateOf(false) }
+    if (sharing) { ShareScreen(onBack = { sharing = false }); return }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -508,12 +510,17 @@ private fun SettingsScreen(onRerunWizard: () -> Unit) {
     ) {
         Text("설정", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(16.dp))
+        if (Prefs.guest) { // 같이 보는 폰: 차·서버 설정은 없다
+            GuestSettings()
+            RouteAppSetting()
+            return@Column
+        }
 
         InfoCard {
             Text("연결된 차: ${Prefs.vehicleName}", fontWeight = FontWeight.Bold, fontSize = 19.sp)
         }
 
-        Spacer(Modifier.height(8.dp))
+        ShareEntry { sharing = true }
         RouteAppSetting()
         if (Prefs.ntfyTopic.isNotBlank()) InfoCard {
             var topic by remember { mutableStateOf(Prefs.ntfyTopic) }

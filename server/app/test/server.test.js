@@ -20,7 +20,7 @@ const fake = http.createServer((req, res) => {
   });
 });
 
-Object.assign(process.env, { DATA_DIR: tmp, BASE_DOMAIN: '1-2-3-4.sslip.io', MQTT_URL: 'none', TESLA_JWS: jws, PARK_CONFIRM_SECONDS: '0.3', WARM_CERT: '0', SETUP_CODE: 'code1code1code1code1', LIVE_SETTLE_MS: '20', PORT: '0' });
+Object.assign(process.env, { DATA_DIR: tmp, BASE_DOMAIN: '1-2-3-4.sslip.io', MQTT_URL: 'none', TESLA_JWS: jws, PARK_CONFIRM_SECONDS: '0.3', WARM_CERT: '0', ANSWER_SECONDS: '0.4', SETUP_CODE: 'code1code1code1code1', LIVE_SETTLE_MS: '20', PORT: '0' });
 
 const req = (port, method, p, { host = '1-2-3-4.sslip.io', token, body } = {}) =>
   new Promise((ok, no) => {
@@ -214,6 +214,99 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     assert.strictEqual(out.length, 1 + 9);
     assert.strictEqual(L.since('h', 0).length, 0);
     L.forget('h');
+  }
+
+  // 8-4) 지인과 같이 보기
+  {
+    assert.strictEqual((await req(port, 'POST', '/api/vehicle', { token, body: { vin: VIN, accessToken: 'AT-1', live: true } })).json.live, true);
+    assert.strictEqual((await req(port, 'POST', '/api/invite')).status, 401, '주인만 초대');
+    const inv = (await req(port, 'POST', '/api/invite', { token, body: { name: '<b>엄마</b>', history: true } })).json;
+    assert.match(inv.link, /^https:\/\/1-2-3-4\.sslip\.io\/join#[a-z0-9]{24}$/);
+    assert.ok(!execAll(tmp).includes(inv.code), '초대 코드 원문은 저장 안 함');
+    assert.match((await req(port, 'GET', '/join')).text, /intent:\/\/join/);
+    assert.strictEqual((await req(port, 'POST', '/api/join', { body: { code: 'x'.repeat(24) } })).json.code, 'bad_invite');
+    const g = (await req(port, 'POST', '/api/join', { body: { code: inv.code } })).json;
+    assert.match(g.token, /^g-[a-z0-9]{8}\./);
+    assert.strictEqual(g.name, 'b엄마/b');
+    assert.strictEqual((await req(port, 'POST', '/api/join', { body: { code: inv.code } })).status, 403, '한 번만 쓸 수 있음');
+    // 지인은 주인 권한이 하나도 없음
+    for (const [m, p] of [['POST', '/api/vehicle'], ['POST', '/api/invite'], ['GET', '/api/guests'], ['DELETE', '/api/guests?id=x'], ['POST', '/api/answer?rid=x'], ['GET', '/api/me']])
+      assert.strictEqual((await req(port, m, p, { token: g.token, body: m === 'POST' ? { vin: VIN, accessToken: 'x', live: true } : undefined })).status, 403, `${m} ${p}`);
+    const stream = (tk, on) => new Promise((ok) => {
+      const r = http.get({ port, path: '/api/events', headers: { host: '1-2-3-4.sslip.io', authorization: `Bearer ${tk}` } }, (res) => {
+        let buf = '';
+        res.setEncoding('utf8');
+        res.on('error', () => {});
+        res.on('data', (c) => {
+          buf += c;
+          for (let i; (i = buf.indexOf('\n\n')) >= 0; buf = buf.slice(i + 2)) {
+            const m = /event: (\w+)\ndata: (.*)/.exec(buf.slice(0, i));
+            if (m) on(m[1], JSON.parse(m[2]));
+          }
+        });
+        ok(r);
+      });
+      r.on('error', () => {});
+    });
+    // 주인 폰이 꺼져 있으면 바로 알려줌
+    assert.strictEqual((await req(port, 'GET', '/api/history', { token: g.token })).json.code, 'owner_offline');
+    const asks = [];
+    const own = await stream(token, (t, d) => {
+      if (t !== 'ask') return;
+      asks.push(d);
+      if (d.starts?.[0] === 999) return; // 대답 안 함
+      req(port, 'POST', `/api/answer?rid=${d.rid}`, { token, body: { secretPlace: '37.987654', starts: d.starts || null } });
+    });
+    const seen = [];
+    const gs = await stream(g.token, (t, d) => seen.push([t, d]));
+    await sleep(60);
+    T('Gear', '"ShiftStateP"');
+    await sleep(400);
+    T('Gear', '"ShiftStateD"');
+    T('Location', '{"latitude":37.555555,"longitude":127.14}');
+    await sleep(80);
+    assert.deepStrictEqual(seen.filter((x) => x[0] !== 'park').map((x) => x[0]), ['hello', 'drive', 'pos'], '지인도 같은 신호를 받음');
+    assert.strictEqual(seen.at(-1)[1].lat, 37.555555);
+    assert.ok(!JSON.stringify(seen).includes(VIN) && !JSON.stringify(seen).includes(id), 'VIN이나 주인 공간 번호는 안 보냄');
+    // 지난 기록: 주인 폰의 답이 그대로 지나감
+    assert.deepStrictEqual((await req(port, 'GET', '/api/history', { token: g.token })).json, { secretPlace: '37.987654', starts: null });
+    assert.deepStrictEqual((await req(port, 'GET', '/api/history?starts=1,2,abc,-3', { token: g.token })).json.starts, [1, 2]);
+    assert.strictEqual(asks[0].from, 0);
+    assert.strictEqual((await req(port, 'GET', '/api/history?starts=999', { token: g.token })).json.code, 'owner_offline', '대답 없으면 시간 초과');
+    assert.strictEqual((await req(port, 'POST', `/api/answer?rid=${asks[0].rid}`, { token, body: {} })).status, 404);
+    // 지난 기록을 끈 초대: 들어온 때부터만 물어봄
+    const inv2 = (await req(port, 'POST', '/api/invite', { token, body: { name: '친구', history: false } })).json;
+    const g2 = (await req(port, 'POST', '/api/join', { body: { code: inv2.code } })).json;
+    await req(port, 'GET', '/api/history', { token: g2.token });
+    assert.ok(asks.at(-1).from > Date.now() - 5000);
+    const gl = (await req(port, 'GET', '/api/guests', { token })).json.guests;
+    assert.deepStrictEqual(gl.map((x) => [x.name, x.online, x.history]), [['b엄마/b', true, true], ['친구', false, false]]);
+    assert.ok(!JSON.stringify(gl).includes('tokenHash'));
+    // 빼면 즉시 끊기고 다시 못 들어옴. 스스로 그만 보기도 됨
+    assert.strictEqual((await req(port, 'DELETE', `/api/guests?id=${gl[0].id}`, { token })).status, 200);
+    await sleep(50);
+    assert.strictEqual(seen.at(-1)[0], 'ended');
+    assert.strictEqual((await req(port, 'GET', '/api/history', { token: g.token })).json.code, 'guest_ended');
+    assert.strictEqual((await req(port, 'DELETE', '/api/me', { token: g2.token })).status, 200);
+    assert.strictEqual((await req(port, 'GET', '/api/me', { token })).status, 200, '지인이 나가도 주인은 그대로');
+    assert.deepStrictEqual((await req(port, 'GET', '/api/guests', { token })).json.guests, []);
+    const d2 = execAll(tmp);
+    for (const x of ['37.98', '37.55', '127.14', g.token.split('.')[1]]) assert.ok(!d2.includes(x), `디스크에 ${x}가 남으면 안 됨`);
+    // 5명까지
+    for (let i = 0; i < 5; i++) {
+      const c = (await req(port, 'POST', '/api/invite', { token, body: { name: `n${i}` } })).json.code;
+      const { Share } = require('../lib/share');
+      assert.ok(Share && c);
+      const sp = path.join(tmp, 'spaces', id, 'space.json');
+      const o = JSON.parse(fs.readFileSync(sp, 'utf8'));
+      o.guests = [...(o.guests || []), { id: `g-aaaaaaa${i}`, name: 'x', tokenHash: 'x', joinedAt: 1, seenAt: Date.now() }];
+      fs.writeFileSync(sp, JSON.stringify(o));
+    }
+    assert.strictEqual((await req(port, 'POST', '/api/invite', { token, body: { name: 'n6' } })).json.code, 'full');
+    own.destroy();
+    gs.destroy();
+    T('Gear', '"ShiftStateP"');
+    await sleep(400);
   }
 
   // 9) 개인정보 처리방침

@@ -306,6 +306,53 @@ class DriveDb(context: Context) :
         return added to skipped
     }
 
+    fun hasDrive(start: Long, end: Long): Boolean =
+        readableDatabase.rawQuery("SELECT 1 FROM drives WHERE start_at = ? AND end_at = ? LIMIT 1", arrayOf(start.toString(), end.toString())).use { it.moveToFirst() }
+
+    /** (같이 보는 폰) 차 주인의 기록이 원본. 이 폰이 따로 적은 같은 시간대의 끝난 주행은 주인 것으로 바꾼다 */
+    fun putShared(arr: org.json.JSONArray): Int {
+        var n = 0
+        for (i in 0 until arr.length()) {
+            val t = arr.optJSONObject(i) ?: continue
+            val start = t.optLong("start"); val end = t.optLong("end")
+            if (start <= 0L || end <= start) continue
+            val w = writableDatabase
+            w.beginTransaction()
+            try {
+                val old = "SELECT id FROM drives WHERE end_at IS NOT NULL AND start_at < $end AND end_at > $start"
+                w.execSQL("DELETE FROM positions WHERE drive_id IN ($old)")
+                w.execSQL("DELETE FROM drives WHERE id IN ($old)")
+                n += importOldTrips(org.json.JSONArray().put(t)).first
+                w.setTransactionSuccessful()
+            } finally { w.endTransaction() }
+        }
+        return n
+    }
+
+    fun putSharedCharges(arr: org.json.JSONArray) {
+        val w = writableDatabase
+        w.beginTransaction()
+        try {
+            for (i in 0 until arr.length()) {
+                val c = arr.optJSONArray(i) ?: continue
+                val start = c.optLong(0); val end = c.optLong(1)
+                if (start <= 0L || end < start) continue
+                w.execSQL("DELETE FROM charges WHERE end_at IS NOT NULL AND start_at <= $end AND end_at >= $start")
+                w.insert("charges", null, ContentValues().apply {
+                    put("start_at", start); put("end_at", end); put("energy_added_kwh", c.optDouble(2, 0.0)); put("start_battery", c.optInt(3, -1))
+                    if (!c.isNull(4)) put("end_battery", c.optInt(4))
+                    if (!c.isNull(5) && !c.isNull(6)) { put("lat", c.optDouble(5)); put("lng", c.optDouble(6)) }
+                })
+            }
+            w.setTransactionSuccessful()
+        } finally { w.endTransaction() }
+    }
+
+    fun isEmpty(): Boolean = readableDatabase.rawQuery("SELECT 1 FROM drives UNION ALL SELECT 1 FROM charges LIMIT 1", null).use { !it.moveToFirst() }
+
+    /** 같이 보기가 끝나면 받은 기록을 모두 지운다 */
+    fun clearAll() { listOf("positions", "drives", "charges").forEach { writableDatabase.execSQL("DELETE FROM $it") } }
+
     fun addPosition(driveId: Long, s: VehicleSnapshot, atMs: Long = System.currentTimeMillis()) {
         val lat = s.latitude ?: return
         val lng = s.longitude ?: return

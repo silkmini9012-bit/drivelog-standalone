@@ -302,9 +302,9 @@ async function load() {
   trips = t || []; smp = {};
   kakaoKey = s.kakaoJsKey || '';
   document.getElementById('title').textContent = `${s.carName || '내 테슬라'} 주행 기록`;
-  document.getElementById('carsub').textContent = s.vin ? `VIN ${s.vin}` : '';
+  document.getElementById('carsub').textContent = s.guest ? '같이 보는 차' : s.vin ? `VIN ${s.vin}` : '';
   document.getElementById('live').innerHTML = cur && cur.start ? `<div class="card trip" style="margin-bottom:10px" onclick="openLive()"><div>🚗 <b>주행 중</b> <span class="pill live">${hm(cur.start)} 출발</span><div class="sub">눌러서 실시간 경로 보기</div></div><div class="d" style="font-size:22px">›</div></div>` : '';
-  carVin = s.vin ? `VIN ${s.vin}` : ''; driving = !!(cur && cur.start);
+  carVin = s.guest ? '같이 보는 차' : s.vin ? `VIN ${s.vin}` : ''; driving = !!(cur && cur.start);
   clearInterval(load.poll);
   if (driving) load.poll = setInterval(async () => {             // 주행 중 앱을 켜 두면, 주행이 끝나는 순간 목록 갱신 + 층 팝업
     const c = await fetch('api/current').then(r => r.json()).catch(() => undefined);

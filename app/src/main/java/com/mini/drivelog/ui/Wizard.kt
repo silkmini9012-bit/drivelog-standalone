@@ -66,6 +66,7 @@ import java.security.SecureRandom
 // (2~7 GitHub 단계는 더 이상 쓰지 않음: 공개키·콜백은 서버가 제공) →
 // 9 코드 붙여넣고 연결 → 10 테슬라 로그인 → 11 차 고르기 → 12 끝
 private const val TOTAL_SCREENS = 13
+private const val REAL_STEPS = 7 // 사용자가 실제로 보는 단계 수
 
 private val REDIRECT_HTML = """
 <!DOCTYPE html>
@@ -275,7 +276,7 @@ private fun GithubDeviceLogin(onSuccess: (String) -> Unit) {
  */
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-fun WizardScreen(onDone: () -> Unit) {
+fun WizardScreen(onDone: () -> Unit, onInvited: () -> Unit = {}) {
     val context = LocalContext.current
     val clipboard = LocalClipboardManager.current
     val focusManager = LocalFocusManager.current
@@ -990,8 +991,13 @@ fun WizardScreen(onDone: () -> Unit) {
         when (screen) {
             // ------------------------------------------------ 0. 시작
             0 -> {
-                StepHeader(1, TOTAL_SCREENS, "안녕하세요 👋", "")
-                Explain("내 테슬라 운전을\n저절로 기록해요.\n처음 한 번만 30분쯤 걸려요.")
+                StepHeader(1, REAL_STEPS, "안녕하세요 👋", "")
+                Explain("내 테슬라 운전을\n저절로 기록해요.")
+                if (!Prefs.setupDone && Prefs.refreshToken.isBlank()) {
+                    InvitedEntry(onInvited)
+                    Spacer(Modifier.height(18.dp))
+                }
+                Explain("내 테슬라로 쓰는 분은\n처음 한 번만 30분쯤 걸려요.")
                 Text(
                     "시작 전에 이것만 준비해 주세요",
                     fontSize = 21.sp,
@@ -1048,7 +1054,7 @@ fun WizardScreen(onDone: () -> Unit) {
             // ------------------------------------------------ 1. 서버 연결 (자동, GitHub 필요 없음)
             1 -> if (!SignalServer.ready) {
                 // 서버가 아직 없을 때: 예전 방식(GitHub에 공개키 올리기)으로 진행
-                StepHeader(2, TOTAL_SCREENS, "준비하고 있어요", "")
+                StepHeader(2, REAL_STEPS, "준비하고 있어요", "")
                 var ready by remember { mutableStateOf(Prefs.publicKeyPem.isNotEmpty()) }
                 LaunchedEffect(Unit) {
                     if (!ready) {
@@ -1074,10 +1080,10 @@ fun WizardScreen(onDone: () -> Unit) {
                     Explain("잠시만 기다려 주세요…")
                 }
             } else if (!connected) {
-                StepHeader(2, TOTAL_SCREENS, "내 서버 만들기", "")
+                StepHeader(2, REAL_STEPS, "내 서버 만들기", "")
                 MyServerSetup(onConnected = { connected = true })
             } else {
-                StepHeader(2, TOTAL_SCREENS, "준비하고 있어요", "")
+                StepHeader(2, REAL_STEPS, "준비하고 있어요", "")
                 // 0: 진행 중, 1: 끝, -1: 실패
                 var state by remember { mutableIntStateOf(0) }
                 var retry by remember { mutableIntStateOf(0) }
@@ -1651,7 +1657,7 @@ fun WizardScreen(onDone: () -> Unit) {
 
             // ------------------------------------------------ 8. 테슬라 등록
             8 -> {
-                StepHeader(9, TOTAL_SCREENS, "테슬라에 등록하기", "")
+                StepHeader(3, REAL_STEPS, "테슬라에 등록하기", "")
                 Explain("① 테슬라 계정으로 로그인\n② 앱 등록 서식은 앱이 채우고 제출해요.\n(처음이면 결제수단 등록 화면이 나올 수 있어요)")
                 Spacer(Modifier.height(16.dp))
                 OpenThenDone(
@@ -1694,7 +1700,7 @@ fun WizardScreen(onDone: () -> Unit) {
 
             // ------------------------------------------------ 9. 코드 자동으로 찾고 연결
             9 -> {
-                StepHeader(10, TOTAL_SCREENS, "연결하기", "")
+                StepHeader(4, REAL_STEPS, "연결하기", "")
                 var manualPaste by remember { mutableStateOf(false) }
                 val foundBoth = scrapedId.isNotBlank() && scrapedSecret.isNotBlank()
 
@@ -1830,7 +1836,7 @@ fun WizardScreen(onDone: () -> Unit) {
 
             // ------------------------------------------------ 10. 테슬라 로그인
             10 -> {
-                StepHeader(11, TOTAL_SCREENS, "마지막: 내 차 허락하기", "")
+                StepHeader(5, REAL_STEPS, "마지막: 내 차 허락하기", "")
                 if (Prefs.refreshToken.isEmpty() && error.isEmpty() && !busy) {
                     Explain("✅ 코드는 앱이 읽어서 저장했어요.\n복사할 필요 없어요.")
                 }
@@ -1902,7 +1908,7 @@ fun WizardScreen(onDone: () -> Unit) {
 
             // ------------------------------------------------ 11. 차 고르기 (한 대면 자동)
             11 -> {
-                StepHeader(12, TOTAL_SCREENS, "내 차 고르기", "")
+                StepHeader(6, REAL_STEPS, "내 차 고르기", "")
                 var vehicles by remember { mutableStateOf<List<VehicleInfo>>(emptyList()) }
                 var loading by remember { mutableStateOf(true) }
                 var reload by remember { mutableIntStateOf(0) }
@@ -1955,7 +1961,7 @@ fun WizardScreen(onDone: () -> Unit) {
 
             // ------------------------------------------------ 12. 끝
             else -> {
-                StepHeader(13, TOTAL_SCREENS, "끝났어요 🎉", "")
+                StepHeader(7, REAL_STEPS, "끝났어요 🎉", "")
                 Explain("이제 운전하면\n자동으로 기록돼요.")
                 // 알림 권한은 여기서 바로 묻는다 (설정에서 찾을 필요 없음)
                 val notifLauncher = androidx.activity.compose.rememberLauncherForActivityResult(

@@ -1,5 +1,5 @@
 'use strict';
-// DriveLog 개인 서버: 설치한 사람 한 명(폰 한 대)만 쓴다
+// DriveLog 개인 서버: 설치한 사람 한 명(폰 한 대)이 주인. 주인이 초대한 지인은 보기만 할 수 있다 (lib/share.js)
 //  - 기본: 차 → 이 서버로 "기어(P/D/R/N)"만 받아 폰에 "출발" / "주차" 신호를 보냄 (SSE)
 //  - 주인의 차 한 대만: 위치·속도·배터리도 받아 그대로 폰에 넘김. 메모리에서만 다루고(최대 5분) 디스크·로그에 쓰지 않음
 //    (폰이 테슬라에 직접 물어보면 1번에 약 2.8원, 차가 보내면 약 0.01원이라 이 방식을 씀)
@@ -13,6 +13,7 @@ const crypto = require('crypto');
 const { execFileSync } = require('child_process');
 const { normalizeGear } = require('./lib/gear');
 const { Live } = require('./lib/live');
+const { Share, JOIN_HTML } = require('./lib/share');
 
 const PORT = Number(process.env.PORT || 8080);
 const BASE = (process.env.BASE_DOMAIN || '').trim().toLowerCase();
@@ -22,7 +23,7 @@ const API_BASE = process.env.TESLA_API_BASE || 'https://fleet-api.prd.na.vn.clou
 const KEY_PATH = '/.well-known/appspecific/com.tesla.3p.public-key.pem';
 const PARK_CONFIRM_MS = Number(process.env.PARK_CONFIRM_SECONDS || 60) * 1000;
 const EXP_DAYS = 300;
-const VERSION = 3;
+const VERSION = 4;
 const FIELDS = { Gear: { interval_seconds: 1 } }; // 기본: 위치 필드 없음
 // 주인의 차에만 쓰는 설정. 간격은 기존 PC 앱과 같음
 const LIVE_FIELDS = {
@@ -128,6 +129,7 @@ async function registerPhone(given) {
   return Object.keys(vinIndex()).length ? null : createSpace(); // 코드 없는 서버: 이미 차가 연결돼 있으면 아무도 새로 못 들어옴
 }
 function removeSpace(s) {
+  for (const g of s.guests || []) share.kick(g.id);
   unlinkSpace(s);
   for (const h of s.vins) if (isLive(h) && !vinIndex()[h]) {
     writeJson('owner.json', {});
@@ -208,6 +210,7 @@ async function configureVehicle(s, vin, accessToken, wantLive = false) {
   const skipped = Object.entries(r.skipped_vehicles || {}).find(([, list]) => Array.isArray(list) && list.includes(vin));
   if (skipped) throw Object.assign(new Error(SKIP_HINTS[skipped[0]] || `테슬라가 거절했어요 (${skipped[0]})`), { code: skipped[0] });
   const h = sha(vin);
+  Object.assign(s, getSpace(s.id) || {}); // 테슬라 응답을 기다리는 사이 바뀐 것(초대 등)을 덮어쓰지 않게
   if (!s.vins.includes(h)) s.vins.push(h);
   s.exp = exp;
   saveSpace(s);
@@ -222,6 +225,7 @@ async function configureVehicle(s, vin, accessToken, wantLive = false) {
 
 // ───────── 기어 → 출발 / 주차 ─────────
 const listeners = new Map(); // spaceId → Set(res)
+const share = new Share({ getSpace, allSpaces, saveSpace, listeners });
 const phase = new Map(); // vinHash → { phase, timer }
 const live = new Live({
   send: (h, snap) => broadcast(h, 'pos', snap),
@@ -229,8 +233,9 @@ const live = new Live({
   settleMs: Number(process.env.LIVE_SETTLE_MS || 300),
 });
 function broadcast(vinHash, type, data) {
+  const msg = `event: ${type}\ndata: ${JSON.stringify(data)}\n\n`;
   for (const id of vinIndex()[vinHash] || []) {
-    for (const res of listeners.get(id) || []) res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
+    for (const to of [id, ...(getSpace(id)?.guests || []).map((g) => g.id)]) for (const res of listeners.get(to) || []) res.write(msg);
   }
 }
 function emit(vinHash, type) {
@@ -323,6 +328,39 @@ const CONNECT_HTML = `<!doctype html><html lang="ko"><head><meta charset="utf-8"
 <p style="font-size:16px;color:#666">앱이 안 열리면 앱에 이 숫자를 넣으세요<br><b style="font-size:24px;color:#111">${BASE.split('.')[0].replace(/-/g, '.')}</b></p></body></html>`;
 const PRIVACY = fs.readFileSync(path.join(__dirname, 'privacy.html'), 'utf8');
 
+/** 폰과 계속 이어 두는 연결. s: 차 주인의 공간, id: 이 폰(주인 또는 지인) */
+function openEvents(req, res, url, s, id, hello) {
+  res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
+  res.write(`event: hello\ndata: ${JSON.stringify(hello)}\n\n`);
+  // 끊겨 있던 동안의 위치를 이어서 보냄 (메모리에 남은 최대 5분)
+  const since = Number(url.searchParams.get('since') || 0);
+  if (since > 0) for (const h of s.vins.filter(isLive)) for (const x of live.since(h, since)) res.write(`event: pos\ndata: ${JSON.stringify(x)}\n\n`);
+  const set = listeners.get(id) || new Set();
+  set.add(res);
+  listeners.set(id, set);
+  const ping = setInterval(() => res.write(': ping\n\n'), 25000);
+  req.on('close', () => {
+    clearInterval(ping);
+    set.delete(res);
+  });
+}
+/** 지인 폰이 할 수 있는 것은 이 셋뿐: 신호 받기, 지난 기록 물어보기, 그만 보기 */
+function guestApi(req, res, url) {
+  const a = share.auth(req.headers.authorization);
+  if (!a) return send(res, 401, { error: '같이 보기가 끝났어요.', code: 'guest_ended' });
+  const k = `${req.method} ${url.pathname}`;
+  if (k === 'GET /api/events') return openEvents(req, res, url, a.s, a.g.id, { v: VERSION, guest: true, live: a.s.vins.some(isLive), last: a.s.last, owner: share.online(a.s.id) });
+  if (k === 'GET /api/history') {
+    const starts = (url.searchParams.get('starts') || '').split(',').map(Number).filter((n) => Number.isSafeInteger(n) && n > 0).slice(0, 10);
+    return share.ask(a, starts, res, (c, b) => send(res, c, b));
+  }
+  if (k === 'DELETE /api/me') {
+    share.remove(a.s.id, a.g.id);
+    return send(res, 200, { ok: true });
+  }
+  return send(res, 403, { error: '보기만 할 수 있어요.', code: 'guest' });
+}
+
 async function handle(req, res) {
   const url = new URL(req.url, 'http://x');
   const p = url.pathname;
@@ -344,6 +382,7 @@ async function handle(req, res) {
   }
 
   if (p === '/' || p === '/privacy') return send(res, 200, PRIVACY, 'text/html; charset=utf-8');
+  if (p === '/join') return send(res, 200, JOIN_HTML, 'text/html; charset=utf-8');
   if (p === '/connect') return send(res, 200, CONNECT_HTML, 'text/html; charset=utf-8');
   if (p === '/health') return send(res, 200, { ok: true, v: VERSION });
 
@@ -358,6 +397,13 @@ async function handle(req, res) {
       if (process.env.WARM_CERT !== '0') fetch(`https://${hostOf(s.id)}${KEY_PATH}`, { signal: AbortSignal.timeout(60000) }).catch(() => {});
       return send(res, 200, { ...me(s), token: `${s.id}.${token}` });
     }
+    if (p === '/api/join' && req.method === 'POST') {
+      if (!regAllowed(clientIp(req))) return send(res, 429, { error: '잠시 후 다시 시도해 주세요.' });
+      const j = share.join((await readBody(req)).code);
+      if (!j) return send(res, 403, { error: '초대가 끝났거나 이미 쓴 링크예요. 새 초대 링크를 받아 주세요.', code: 'bad_invite' });
+      return send(res, 200, { v: VERSION, ...j });
+    }
+    if (/^Bearer g-/.test(req.headers.authorization || '')) return guestApi(req, res, url);
     const s = auth(req);
     if (!s) return send(res, 401, { error: '기기 인증이 안 됐어요. 앱에서 다시 연결해 주세요.' });
 
@@ -385,22 +431,16 @@ async function handle(req, res) {
         return send(res, e.code ? 409 : 502, { error: e.message, code: e.code || null });
       }
     }
-    if (p === '/api/events' && req.method === 'GET') {
-      res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-      res.write(`event: hello\ndata: ${JSON.stringify(me(s))}\n\n`);
-      // 끊겨 있던 동안의 위치를 이어서 보냄 (메모리에 남은 최대 5분)
-      const since = Number(url.searchParams.get('since') || 0);
-      if (since > 0) for (const h of s.vins.filter(isLive)) for (const x of live.since(h, since)) res.write(`event: pos\ndata: ${JSON.stringify(x)}\n\n`);
-      const set = listeners.get(s.id) || new Set();
-      set.add(res);
-      listeners.set(s.id, set);
-      const ping = setInterval(() => res.write(': ping\n\n'), 25000);
-      req.on('close', () => {
-        clearInterval(ping);
-        set.delete(res);
-      });
-      return;
+    if (p === '/api/events' && req.method === 'GET') return openEvents(req, res, url, s, s.id, me(s));
+    // 지인과 같이 보기 (주인만)
+    if (p === '/api/guests' && req.method === 'GET') return send(res, 200, { guests: share.list(s.id) });
+    if (p === '/api/guests' && req.method === 'DELETE') return send(res, share.remove(s.id, url.searchParams.get('id')) ? 200 : 404, { ok: true });
+    if (p === '/api/invite' && req.method === 'POST') {
+      const body = await readBody(req);
+      const i = share.invite(s.id, body);
+      return send(res, i.error ? 409 : 200, i.error ? i : { ...i, link: `https://${BASE}/join#${i.code}` });
     }
+    if (p === '/api/answer' && req.method === 'POST') return share.answer(s.id, url.searchParams.get('rid') || '', req, (c, b) => send(res, c, b));
     return send(res, 404, { error: 'not found' });
   } catch (e) {
     log('오류', p, e.message);
@@ -410,6 +450,7 @@ async function handle(req, res) {
 
 // 90일 넘게 앱이 한 번도 접속하지 않은 공간 정리 (앱을 지운 사람)
 function cleanup() {
+  share.cleanup(90 * 86400e3);
   for (const s of allSpaces()) if (Date.now() - (s.seenAt || s.createdAt) > 90 * 86400e3) removeSpace(s);
 }
 

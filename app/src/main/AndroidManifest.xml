@@ -71,6 +71,15 @@
                     android:host="server"
                     android:scheme="drivelog" />
             </intent-filter>
+            <!-- 같이 보기 초대: drivelog://join?base=...&code=... -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data
+                    android:host="join"
+                    android:scheme="drivelog" />
+            </intent-filter>
             <!-- PC 알림(ntfy) 연결: drivelog://ntfy?topic=... -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />

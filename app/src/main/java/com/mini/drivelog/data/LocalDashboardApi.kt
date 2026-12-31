@@ -137,10 +137,39 @@ object LocalDashboardApi {
             .put("live", live)
     }
 
+    /** 같이 보는 지인의 폰이 물어본 기록 (from 이후 것만). starts가 없으면 목록, 있으면 그 주행들의 전체 경로 */
+    fun shareAnswer(context: Context, from: Long, starts: List<Long>?): JSONObject {
+        val db = DriveDb.get(context)
+        val drives = db.listDrives(100_000).filter { it.startAt >= from }
+        fun n(v: Any?): Any = v ?: JSONObject.NULL
+        if (starts == null) {
+            return JSONObject()
+                .put("car", Prefs.vehicleName).put("vin", Prefs.vin.takeLast(6)).put("capacity", Prefs.batteryCapacityKwh)
+                .put("drives", JSONArray().also { a -> drives.forEach { a.put(JSONArray().put(it.startAt).put(it.endAt)) } })
+                .put("charges", JSONArray().also { a ->
+                    db.listCharges(100_000).filter { it.startAt >= from }.forEach {
+                        a.put(JSONArray().put(it.startAt).put(it.endAt).put(it.energyAddedKwh).put(it.startBattery).put(n(it.endBattery)).put(n(it.lat)).put(n(it.lng)))
+                    }
+                })
+        }
+        val want = starts.toSet()
+        return JSONObject().put("trips", JSONArray().also { a ->
+            drives.filter { it.startAt in want }.take(10).forEach { d ->
+                a.put(JSONObject()
+                    .put("start", d.startAt).put("end", d.endAt)
+                    .put("startLoc", loc(d.startLat, d.startLng)).put("endLoc", loc(d.endLat, d.endLng))
+                    .put("startOdoKm", d.startOdometerKm).put("endOdoKm", n(d.endOdometerKm)).put("distanceKm", n(d.distanceKm))
+                    .put("maxSpeedKmh", d.maxSpeedKmh).put("startBattery", d.startBattery).put("endBattery", n(d.endBattery)).put("energyUsedKwh", n(d.energyKwhEst))
+                    .put("points", JSONArray().also { p -> db.positionsForDrive(d.id).forEach { p.put(JSONArray().put(it.timestampMs).put(it.lat).put(it.lng).put(it.speedKmh)) } }))
+            }
+        })
+    }
+
     private fun settings(): JSONObject {
         val vin = Prefs.vin
         return JSONObject()
             .put("carName", Prefs.vehicleName.ifBlank { "내 테슬라" })
+            .put("guest", Prefs.guest)
             .put("vin", if (vin.length >= 6) "…" + vin.takeLast(6) else vin)
             // PC 앱과 같은 카카오 지도 키. 카카오 개발자 사이트에 이 앱 주소가 등록돼 있지 않으면
             // 대시보드가 알아서 다른 지도(OpenStreetMap)로 바꿔 그린다.

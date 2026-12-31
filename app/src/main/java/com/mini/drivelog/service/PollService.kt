@@ -77,6 +77,10 @@ class PollService : Service() {
     /** 이 폰에서 마지막으로 실시간 값을 받은 때 */
     @Volatile private var liveHeardAt: Long = 0L
     private var ntfyJob: Job? = null
+    private var guestJob: Job? = null
+    /** 같이 보는 폰: 신호가 오면 주인 폰과 기록을 맞춘다 */
+    private val syncs = Channel<Unit>(Channel.CONFLATED)
+    fun syncNow() { if (Prefs.guest) syncs.trySend(Unit) }
     private var eventSource: EventSource? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -114,6 +118,9 @@ class PollService : Service() {
         if (signalJob?.isActive != true) {
             signalJob = scope.launch { signalLoop() }
         }
+        if (guestJob?.isActive != true && Prefs.guest) {
+            guestJob = scope.launch { guestLoop() }
+        }
         if (ntfyJob?.isActive != true) {
             ntfyJob = scope.launch { ntfyLoop() }
         }
@@ -138,7 +145,7 @@ class PollService : Service() {
             if (liveOn()) {
                 val open = Prefs.currentDriveId >= 0 || signalSaysDriving()
                 val silent = open && System.currentTimeMillis() - liveHeardAt > LIVE_SILENT_MS
-                if (!silent || com.mini.drivelog.data.ApiBudget.stopped()) {
+                if (!silent || Prefs.guest || com.mini.drivelog.data.ApiBudget.stopped()) {
                     val wait = if (open) 60_000L else SIGNAL_IDLE_INTERVAL_MS
                     if (open) wakeLock?.acquire(wait + 30_000L) else if (wakeLock?.isHeld == true) wakeLock?.release()
                     PollAlarmReceiver.schedule(this@PollService, wait)
@@ -268,7 +275,7 @@ class PollService : Service() {
     private suspend fun signalLoop() {
         var backoff = 5_000L
         while (scope.isActive) {
-            if (!SignalServer.isRegistered() || Prefs.telemetryExp <= 0L) {
+            if (!signalOn()) {
                 delay(60_000L)
                 continue
             }
@@ -282,6 +289,9 @@ class PollService : Service() {
                 }
                 override fun onClosed(eventSource: EventSource) { closed.trySend(Unit) }
                 override fun onFailure(eventSource: EventSource, t: Throwable?, response: Response?) {
+                    if (Prefs.guest && response?.code == 401 && runCatching { response.body?.string() }.getOrNull()?.contains("guest_ended") == true) {
+                        events.trySend("ended" to "")
+                    }
                     closed.trySend(Unit)
                 }
             }
@@ -301,7 +311,7 @@ class PollService : Service() {
             try {
                 val j = runCatching { org.json.JSONObject(data) }.getOrDefault(org.json.JSONObject())
                 when (type) {
-                    "hello" -> onHello(db, j.optJSONObject("last"))
+                    "hello" -> { onHello(db, j.optJSONObject("last")); syncNow() }
                     "drive" -> {
                         Prefs.lastServerEventAt = j.optLong("at")
                         liveHeardAt = System.currentTimeMillis() // 곧 첫 위치가 온다. 1분 넘게 안 오면 직접 조회
@@ -311,7 +321,11 @@ class PollService : Service() {
                     "park" -> {
                         Prefs.lastServerEventAt = j.optLong("at")
                         onParkSignal(db, j.optJSONObject("snap"))
+                        if (Prefs.guest) scope.launch { delay(15_000L); syncNow() } // 주인 폰이 주행을 마감할 시간
                     }
+                    "ask" -> if (!Prefs.guest) scope.launch { answerGuest(j) }
+                    "joined" -> alert("👥 ${j.optString("name")}님이 같이 보기 시작했어요", "이제 이 차의 위치와 주행 기록을 볼 수 있어요. 설정 → 공유하기에서 뺄 수 있어요.")
+                    "ended" -> endGuest()
                 }
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -319,6 +333,32 @@ class PollService : Service() {
                 android.util.Log.e("DriveLog", "signal $type", e)
             }
         }
+    }
+
+    /** 같이 보는 지인의 폰이 물어본 기록을 보낸다. 서버는 저장하지 않고 넘기기만 한다 */
+    private suspend fun answerGuest(j: org.json.JSONObject) {
+        val rid = j.optString("rid").ifBlank { return }
+        val starts = j.optJSONArray("starts")?.let { a -> (0 until a.length()).map { a.optLong(it) } }
+        if (Prefs.currentDriveId < 0) wakeLock?.acquire(60_000L)
+        runCatching {
+            SignalServer.answer(rid, com.mini.drivelog.data.LocalDashboardApi.shareAnswer(this, j.optLong("from"), starts).toString())
+        }.onFailure { android.util.Log.w("DriveLog", "share answer", it) }
+    }
+
+    /** 주인 폰과 기록 맞추기: 처음, 접속할 때, 주차할 때, 앱을 열 때, 그리고 6시간마다. 안 되면 10분 뒤 다시 */
+    private suspend fun guestLoop() {
+        while (scope.isActive && Prefs.guest) {
+            val ok = com.mini.drivelog.data.GuestSync.run(this)
+            withTimeoutOrNull(if (ok) 6 * 3600_000L else 10 * 60_000L) { syncs.receive() }
+            delay(3_000L)
+        }
+    }
+
+    private fun endGuest() {
+        if (!Prefs.guest) return
+        alert("같이 보기가 끝났어요", "차 주인이 같이 보기를 껐어요. 이 폰에 받아 둔 기록은 지웠어요.")
+        com.mini.drivelog.data.GuestSync.end(this)
+        stopSelf()
     }
 
     private fun onDriveSignal() {
@@ -394,6 +434,7 @@ class PollService : Service() {
     private suspend fun configLoop() {
         while (scope.isActive) {
             // 구글 무료 체험(90일)이 끝나면 서버가 멈추므로 2주 전에 알려준다
+            if (Prefs.guest) return // 차 설정은 주인 폰만
             val age = System.currentTimeMillis() - Prefs.serverSince
             if (signalOn() && Prefs.serverSince > 0L && age > 76L * 86_400_000L && age < 200L * 86_400_000L && !Prefs.trialNoticed) {
                 Prefs.trialNoticed = true
@@ -608,8 +649,8 @@ class PollService : Service() {
         stopSelf()
     }
 
-    private fun liveOn(): Boolean = signalOn() && Prefs.telemetryLive
-    private fun signalOn(): Boolean = SignalServer.isRegistered() && Prefs.telemetryExp > 0L
+    private fun liveOn(): Boolean = signalOn() && (Prefs.guest || Prefs.telemetryLive)
+    private fun signalOn(): Boolean = SignalServer.isRegistered() && (Prefs.guest || Prefs.telemetryExp > 0L)
     private fun idleInterval(): Long =
         if (signalSaysDriving()) ACTIVE_INTERVAL_MS else if (signalOn() || com.mini.drivelog.data.ApiBudget.saving()) SIGNAL_IDLE_INTERVAL_MS else IDLE_INTERVAL_MS
     private fun asleepInterval(): Long =
